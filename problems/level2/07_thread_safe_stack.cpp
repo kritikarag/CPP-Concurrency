@@ -99,35 +99,84 @@ public:
         return count;
     }
 };
-// Simpler alternative if the interviewer doesn't insist on a linked list: keep a vector<int>,
-// push_back in push(), and in pop() check empty(), read back(), pop_back() — all under one lock.
+// The same stack on a vector: shorter, and fine when the interviewer doesn't insist on a
+// linked list. The locking is identical; only the storage changes. vector::push_back is O(1)
+// on average (it occasionally copies everything into a bigger block), while the linked list
+// is O(1) every time but allocates a node per push.
+class VectorStack {
+    vector<int> items;
+    mutex m;
+
+public:
+    void push(int value) {
+        lock_guard<mutex> lock(m);
+        items.push_back(value);
+    }
+
+    bool pop(int& value) {
+        lock_guard<mutex> lock(m);
+        if (items.empty()) return false;    // unlocks here (lock destroyed on return)
+        value = items.back();               // read the top...
+        items.pop_back();                   // ...and remove it, under the SAME lock
+        return true;                        // ...or unlocks here
+    }
+
+    int size() {
+        lock_guard<mutex> lock(m);
+        return items.size();
+    }
+};
 
 // ---------- test ----------
-SafeStack stackForTest;
+// The same test runs on both stacks: 4 threads push 1..10000 each, 4 threads pop until
+// everything is gone, and the sum of popped values must match the sum pushed.
+SafeStack* listStack;
+VectorStack* vectorStack;
+bool useList;                        // which stack the threads below should use
 atomic<long long> poppedSum(0);      // atomic: many threads add to it safely without a mutex (BASICS §6)
 atomic<int> poppedCount(0);
 const int PER_THREAD = 10000;
 
 void pusher() {
-    for (int i = 1; i <= PER_THREAD; i++) stackForTest.push(i);
+    for (int i = 1; i <= PER_THREAD; i++) {
+        if (useList) listStack->push(i);
+        else vectorStack->push(i);
+    }
 }
 void popper() {
     int value;
     while (poppedCount < 4 * PER_THREAD) {
-        if (stackForTest.pop(value)) {
+        bool got;
+        if (useList) got = listStack->pop(value);
+        else got = vectorStack->pop(value);
+        if (got) {
             poppedSum += value;
             poppedCount++;
         }
     }
 }
 
-int main() {
+void runTest(bool list) {
+    useList = list;
+    poppedSum = 0;
+    poppedCount = 0;
     vector<thread> threads;
     for (int i = 0; i < 4; i++) threads.push_back(thread(pusher));
     for (int i = 0; i < 4; i++) threads.push_back(thread(popper));
     for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
     assert(poppedSum == 4LL * PER_THREAD * (PER_THREAD + 1) / 2);
-    cout << "Solution 1 OK: every value popped exactly once\n";
+}
+
+int main() {
+    listStack = new SafeStack();
+    vectorStack = new VectorStack();
+    runTest(true);
+    assert(listStack->size() == 0);
+    runTest(false);
+    assert(vectorStack->size() == 0);
+    delete listStack;
+    delete vectorStack;
+    cout << "Solution 1 OK: linked-list and vector stacks, every value popped exactly once\n";
     advanced::run();
 }
 
