@@ -31,7 +31,7 @@ Budget: about 3–4 hours a day. Each day has **learn**, **build**, and **check 
 - **Check yourself:** Solve Print in Order a second way (semaphores or `std::promise`).
 
 ### Day 4 — Ordering threads (Level 1, part 2)
-- **Build:** [Zero Even Odd](problems/level1/04_zero_even_odd.cpp), [FizzBuzz Multithreaded](problems/level1/05_fizzbuzz_multithreaded.cpp). Submit on LeetCode (1116, 1195). Generalise Odd–Even to K threads printing round-robin.
+- **Build:** [Zero Even Odd](problems/level1/04_zero_even_odd.cpp), [FizzBuzz Multithreaded](problems/level1/05_fizzbuzz_multithreaded.cpp). Submit on LeetCode (1116, 1195). Generalise Odd–Even to K threads printing round-robin, then do [ABCABC Printing](problems/level1/31_abc_printing.cpp), the K = 3 case with letters.
 - **Check yourself:** In FizzBuzz, why does `notify_one` hang? Explain the lost wakeup in one sentence.
 
 ### Day 5 — Bounded blocking queue (full day)
@@ -51,7 +51,8 @@ The single most important problem. Expect it, or a variant, in the interview.
 
 ### Day 7 — Classic synchronisation, part 1
 - **Build:** [Building H2O](problems/level2/06_building_h2o.cpp) (LeetCode 1117), [Dining Philosophers](problems/level2/10_dining_philosophers.cpp) (LeetCode 1226), [Thread-safe Stack](problems/level2/07_thread_safe_stack.cpp).
-- **Check yourself:** Name all three dining-philosopher fixes and which Coffman condition each breaks. Why is `top()` then `pop()` racy even if both lock?
+- **Then:** [Deadlock Simulation and Detection](problems/level2/33_deadlock_detection.cpp): instead of preventing deadlock, spot it with a wait-for graph and make one thread back off.
+- **Check yourself:** Name all three dining-philosopher fixes and which Coffman condition each breaks. Detection vs prevention: when would you choose each? Why is `top()` then `pop()` racy even if both lock?
 - **Review:** reread your Week 1 code. Rewrite the blocking queue from memory in under 15 minutes.
 
 ---
@@ -60,14 +61,15 @@ The single most important problem. Expect it, or a variant, in the interview.
 
 ### Day 8 — Classic synchronisation, part 2
 - **Build:** [Sleeping Barber](problems/level2/12_sleeping_barber.cpp), [Party Bathroom](problems/level2/11_party_bathroom.cpp) (both FIFO and bypass-limit versions), [Cyclic Barrier](problems/level2/14_cyclic_barrier.cpp).
-- **Then:** [Shared Playground](problems/level2/29_shared_playground.cpp), the bathroom problem generalised to many teams and capacity 10.
-- **Check yourself:** In the barrier, what goes wrong without the generation counter? How does the playground's "turns" rule bound how long a team waits?
+- **Then:** [Shared Playground](problems/level2/29_shared_playground.cpp), the bathroom problem generalised to many teams and capacity 10, and [Traffic Light Intersection](problems/level2/32_traffic_light.cpp), the same idea with two roads (LeetCode 1279). Finish with [Custom Reentrant Lock](problems/level2/34_reentrant_lock.cpp).
+- **Check yourself:** In the barrier, what goes wrong without the generation counter? How does the playground's "turns" rule bound how long a team waits? Why must a reentrant lock's unlock check the owner?
 
 ### Day 9 — Thread pool and LRU cache
 - **Learn:** THEORY §11, §12, §13 (pools, context switches, granularity).
 - **Build:** [`concepts/11_thread_pool.cpp`](concepts/11_thread_pool.cpp) from scratch, returning `std::future`s. Then [Thread-safe LRU Cache](problems/level2/13_thread_safe_lru_cache.cpp): single lock, then sharded.
 - **Then:** [Thread Pool Executor](problems/level3/22_thread_pool_executor.cpp), with the classic follow-ups: a throwing task, a task with a timeout, and a pool that grows under load and reclaims idle threads.
-- **Check yourself:** Why doesn't `shared_mutex` help an LRU cache? Drain vs drop on pool shutdown? Why can't you just kill a thread that times out?
+- **Then:** two pool variants: [Semaphore-Controlled Thread Pool](problems/level3/37_semaphore_thread_pool.cpp) (back-pressure and rejection) and [Work-Stealing Thread Pool](problems/level3/36_work_stealing_pool.cpp) (per-worker deques).
+- **Check yourself:** Why doesn't `shared_mutex` help an LRU cache? Drain vs drop on pool shutdown? Why can't you just kill a thread that times out? Why does a thief take the OLDEST task? Why may a task that waits on a sub-task's future deadlock a fixed-size pool?
 
 ### Day 10 — Time-based problems
 - **Build:** [Token-bucket Rate Limiter](problems/level3/16_token_bucket_rate_limiter.cpp), [Delayed Task Scheduler](problems/level3/17_delayed_task_scheduler.cpp).
@@ -76,7 +78,7 @@ The single most important problem. Expect it, or a variant, in the interview.
 
 ### Day 11 — Coordinating dynamic work
 - **Build:** [Multithreaded Web Crawler](problems/level3/18_multithreaded_web_crawler.cpp) (LeetCode 1242), [Job Scheduler with Dependencies](problems/level3/19_job_scheduler_dag.cpp).
-- **Then:** [Tasks across Worker Nodes](problems/level3/30_worker_node_tasks.cpp): rebalancing, work stealing, and why shutdown order matters.
+- **Then:** [Tasks across Worker Nodes](problems/level3/30_worker_node_tasks.cpp): rebalancing, work stealing, and why shutdown order matters. Then [Restaurant Delivery Simulation](problems/level3/35_restaurant_delivery.cpp), a two-stage pipeline with the same shutdown-order question.
 - **Check yourself:** Why is "queue is empty" not a correct termination test? How does the DAG scheduler detect a cycle? When does moving a task from the busiest node NOT help?
 
 ### Day 12 — Data-heavy problems

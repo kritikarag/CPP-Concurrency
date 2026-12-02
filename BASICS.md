@@ -260,3 +260,7 @@ thread t([&] { addToTotal(5); });                  // start a thread on a lambda
 5. Every thread gets joined.
 
 If a solution confuses you, check which of these rules each line is there to satisfy.
+
+## 20. Which thread am I? thread::id and thread_local
+- **`this_thread::get_id()`** returns a `thread::id`, a value that identifies the calling thread. You can compare two ids with `==`. A default-made `thread::id()` means "no thread", handy for "nobody owns this lock" (the reentrant lock, problem 34).
+- **`thread_local int x;`** gives *each thread its own copy* of `x`. One thread changing it doesn't affect anyone else's, so it needs no lock. The work-stealing pool (problem 36) uses one so a worker can remember "I am worker 2" and push the tasks it creates onto its own deque.

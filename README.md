@@ -1,6 +1,6 @@
 # C++ Concurrency Interview Prep
 
-A complete, self-contained prep kit for multithreading and concurrency interviews in C++20: theory notes, 29 practice problems with tested solutions ordered from easy to hard, timed debugging drills, and a day-by-day two-week plan.
+A complete, self-contained prep kit for multithreading and concurrency interviews in C++20: theory notes, 36 practice problems with tested solutions ordered from easy to hard, timed debugging drills, and a day-by-day two-week plan.
 
 Every solution compiles cleanly and passes **ThreadSanitizer**, and each `main()` checks its own correctness with assertions, so you can run a file and see `OK`, or break something and see it fail.
 
@@ -57,6 +57,7 @@ Running a file tests both and prints `Solution 1 OK` and `Solution 2 OK`.
 | 3 | [Odd–Even Printer](problems/level1/03_odd_even.cpp) | Parity predicate | — |
 | 4 | [Print Zero Even Odd](problems/level1/04_zero_even_odd.cpp) | Three semaphores | [LC 1116](https://leetcode.com/problems/print-zero-even-odd/) |
 | 5 | [FizzBuzz Multithreaded](problems/level1/05_fizzbuzz_multithreaded.cpp) | Why `notify_one` hangs | [LC 1195](https://leetcode.com/problems/fizz-buzz-multithreaded/) |
+| 31 | [ABCABC Printing with 3 Threads](problems/level1/31_abc_printing.cpp) | Turn that wraps around; one CV per thread | — |
 
 ### Level 2 — Classic synchronisation
 | # | Problem | Key idea | Practice online |
@@ -72,6 +73,9 @@ Running a file tests both and prints `Solution 1 OK` and `Solution 2 OK`.
 | 14 | [Cyclic Barrier](problems/level2/14_cyclic_barrier.cpp) | Generation counter | — |
 | 15 | [Search–Insert–Delete](problems/level2/15_search_insert_delete.cpp) | Three-way RW, atomic publish | — |
 | 29 | [Shared Playground](problems/level2/29_shared_playground.cpp) | One team at a time, cap 10, no starvation (tickets vs turns) | — |
+| 32 | [Traffic Light Intersection](problems/level2/32_traffic_light.cpp) | Same-road cars cross together; switch only when empty; bounded bypass | [LC 1279](https://leetcode.com/problems/traffic-light-controlled-intersection/) (Premium) |
+| 33 | [Deadlock Simulation and Detection](problems/level2/33_deadlock_detection.cpp) | Wait-for graph, victim backs off; lock-order checker | — |
+| 34 | [Custom Reentrant Lock](problems/level2/34_reentrant_lock.cpp) | Owner + count; fair ticket version | — |
 
 ### Level 3 — System coding
 | # | Problem | Key idea | Practice online |
@@ -86,6 +90,9 @@ Running a file tests both and prints `Solution 1 OK` and `Solution 2 OK`.
 | 23 | [Car & Truck Parking (1-D)](problems/level3/23_car_truck_parking.cpp) | Allocation, fragmentation, CAS claim + rollback | — |
 | 25 | [Request Counter over a Time Window](problems/level3/25_request_counter_time_window.cpp) | Sliding window, injected clock, sharding, clean shutdown of a background thread | — |
 | 30 | [Tasks across Worker Nodes](problems/level3/30_worker_node_tasks.cpp) | Per-node queues, rebalancing by load, work stealing, shutdown order | — |
+| 35 | [Restaurant Delivery Simulation](problems/level3/35_restaurant_delivery.cpp) | Two-stage pipeline, shutdown order, VIP priority, cancellation, batching | — |
+| 36 | [Work-Stealing Thread Pool](problems/level3/36_work_stealing_pool.cpp) | Per-worker deques, steal oldest, waiting on sub-tasks without deadlock | — |
+| 37 | [Semaphore-Controlled Thread Pool](problems/level3/37_semaphore_thread_pool.cpp) | Back-pressure, timed rejection, per-resource limits | — |
 
 ### Level 3b — Memory management and file systems
 Systems-coding questions often go beyond threads into memory management and file systems. These three combine both.

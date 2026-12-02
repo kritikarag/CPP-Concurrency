@@ -19,6 +19,7 @@ Every concurrency term used in this repo, in plain words. If a comment, note or 
 
 ## Things that go wrong
 - **Deadlock** — threads wait for each other in a circle and none can ever continue. Example: A holds lock 1 and wants lock 2; B holds lock 2 and wants lock 1.
+- **Wait-for graph** — a drawing of who is waiting for whom: an arrow T1 → T2 means thread T1 waits for a lock T2 holds. A cycle in it is a deadlock. Deadlock *detection* means looking for such cycles.
 - **Coffman conditions** — the four conditions that must *all* hold for deadlock: mutual exclusion, hold-and-wait, no preemption, circular wait. Break any one and deadlock can't happen.
 - **Livelock** — threads keep reacting to each other and retrying, so they're busy but make no progress, like two people sidestepping in a corridor.
 - **Starvation** — the system makes progress but one particular thread never gets its turn, e.g. a writer that waits forever because readers keep arriving.
@@ -44,6 +45,8 @@ Every concurrency term used in this repo, in plain words. If a comment, note or 
 - **Sharding** — splitting data into independent parts (shards), each with its own lock, so threads on different shards never block each other.
 - **Back-off** — after failing to get a resource, wait a little (often a random amount, or longer each time) before retrying. Breaks livelock.
 - **Backpressure** — a full, bounded queue makes fast producers wait, so they can't flood memory faster than consumers can keep up.
+- **Rejection policy** — what a bounded pool or queue does when it's full: block the caller, fail (now or after a timeout), run the task on the caller's thread, or drop something.
+- **Pipeline** — a chain of stages joined by queues, each stage's output being the next one's input (e.g. order → cook → deliver). Shut it down stage by stage, front to back.
 - **Poison pill** — a special item put in a queue that tells the consumer that takes it to shut down.
 - **Thread pool** — a fixed set of threads that take tasks from a queue, so you don't pay to create a thread per task.
 - **Work-stealing** — each worker has its own task queue, and an idle worker steals tasks from a busy worker's queue. Used by fast schedulers.
