@@ -18,6 +18,7 @@ using namespace std;
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
+//  - a linked list built by hand: struct Node, `new` and `delete` — BASICS "Small extras"
 //  - lock_guard and why there's no unlock line — BASICS §3
 //  - returning bool + an output parameter `int& value` instead of a separate top()
 //  - atomic<long long> counters in the test — BASICS §6
@@ -32,37 +33,74 @@ namespace advanced { void run(); }
 //
 // The same pop() with manual locking would need an unlock before EVERY exit:
 //     m.lock();
-//     if (items.empty()) { m.unlock(); return false; }   // forget this one -> every thread hangs
-//     value = items.back(); items.pop_back();
+//     if (head == nullptr) { m.unlock(); return false; }   // forget this one -> every thread hangs
+//     ...
 //     m.unlock();
 //     return true;
 // This pattern (an object whose constructor acquires and destructor releases) is called RAII.
 // More in BASICS.md.
+
+// The stack is a singly linked list. `head` points at the TOP node, so both push and pop only
+// touch the front of the list: O(1), no walking.
+//
+//   push(3) onto  head -> [2] -> [1] -> null      gives   head -> [3] -> [2] -> [1] -> null
+//   pop()   from  head -> [3] -> [2] -> [1] -> null gives  head -> [2] -> [1] -> null  (returns 3)
+struct Node {
+    int value;
+    Node* next;
+};
+
 class SafeStack {
-    vector<int> items;
-    mutex m;
+    Node* head;                         // top of the stack; nullptr when empty
+    int count;
+    mutex m;                            // guards head, count and every node's next
 
 public:
+    SafeStack() {
+        head = nullptr;
+        count = 0;
+    }
+
+    ~SafeStack() {                      // free whatever is left (no other thread uses it now)
+        while (head != nullptr) {
+            Node* next = head->next;
+            delete head;
+            head = next;
+        }
+    }
+
     void push(int value) {
+        Node* node = new Node;          // build the node BEFORE locking: keeps the lock short
+        node->value = value;
         lock_guard<mutex> lock(m);      // locked from here...
-        items.push_back(value);
+        node->next = head;              // new node points at the old top
+        head = node;                    // and becomes the new top
+        count++;
     }                                   // ...to here: `lock` is destroyed, m is unlocked
 
     // Returns false if the stack is empty. Check-and-remove happen under ONE lock,
     // so no other thread can pop in between (separate top() + pop() would race).
     bool pop(int& value) {
-        lock_guard<mutex> lock(m);
-        if (items.empty()) return false;    // unlocks here (lock destroyed on return)
-        value = items.back();
-        items.pop_back();
-        return true;                        // ...or unlocks here
+        Node* oldTop;
+        {
+            lock_guard<mutex> lock(m);
+            if (head == nullptr) return false;   // empty (unlocks here)
+            oldTop = head;
+            head = head->next;                   // unlink the top node
+            count--;
+        }                                        // unlocked here
+        value = oldTop->value;          // safe without the lock: no other thread can reach
+        delete oldTop;                  // oldTop any more, because it's no longer in the list
+        return true;
     }
 
     int size() {
         lock_guard<mutex> lock(m);
-        return items.size();
+        return count;
     }
 };
+// Simpler alternative if the interviewer doesn't insist on a linked list: keep a vector<int>,
+// push_back in push(), and in pop() check empty(), read back(), pop_back() — all under one lock.
 
 // ---------- test ----------
 SafeStack stackForTest;

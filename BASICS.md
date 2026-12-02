@@ -241,6 +241,7 @@ thread t([&] { addToTotal(5); });                  // start a thread on a lambda
 - **`memory_order_release` / `memory_order_acquire`** guarantee that if thread B *sees* the value thread A stored, B also sees everything A wrote *before* that store. That's how a new list node is "published" safely. `memory_order_relaxed` only guarantees the variable itself is atomic, which is fine for a simple counter. If you're unsure, leave it out: the default is the safest.
 
 ## Small extras you'll see
+- **`Node* n = new Node;` / `delete n;`** create an object on the heap and get a pointer to it; it lives until you `delete` it. Every `new` needs exactly one `delete`, or memory leaks. `nullptr` is the "points at nothing" value. `n->value` reads a field through a pointer. (`unique_ptr`, §15, does the `delete` for you.)
 - **`constexpr int N = 5;`** a constant known at compile time.
 - **`volatile`** only stops the compiler from deleting a "useless" loop in a demo. It does **not** make anything thread-safe; that's a common misconception.
 - **`emplace_back(args)`** is `push_back` that builds the element in place from its arguments.
