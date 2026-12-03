@@ -58,7 +58,8 @@ void worker(string name, mutex& first, mutex& second, int waitMs) {
 int main(int argc, char** argv) {
     bool fix = argc > 1 && string(argv[1]) == "fix";
     // Same wait for both (10 ms) -> they tend to stay in step. Fixed: 10 ms vs 25 ms -> they drift apart.
-    int waitForWorker2 = fix ? 25 : 10;
+    int waitForWorker2 = 10;
+    if (fix) waitForWorker2 = 25;
     thread t1(worker, "Worker 1", ref(lockA), ref(lockB), 10);
     thread t2(worker, "Worker 2", ref(lockB), ref(lockA), waitForWorker2);
     t1.join(); t2.join();

@@ -148,7 +148,9 @@ PageCache* cache;
 void cpu(int seed) {
     mt19937 rng(seed);
     for (int i = 0; i < 300; i++) {
-        int page = (rng() % 3 == 0) ? rng() % NUM_PAGES : rng() % 6;   // some hot pages, some random
+        int page;
+        if (rng() % 3 == 0) page = rng() % NUM_PAGES;   // a third of reads: any page
+        else page = rng() % 6;                          // the rest: one of 6 "hot" pages
         assert(cache->read(page) == "page-" + to_string(page));
     }
 }

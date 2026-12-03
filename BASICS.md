@@ -119,6 +119,8 @@ job();                           // run it
 ```
 `function<void()>` holds anything you can call with no arguments and no return value. Thread pools and schedulers store tasks this way. LeetCode's concurrency problems pass `printFirst` and friends the same way.
 
+To store a call that needs arguments, use **`bind`**: `function<void()> job = bind(crossFor, 2);` makes `job()` call `crossFor(2)`. The arguments are copied in when you call `bind`, so it's safe to run later on another thread.
+
 The part inside the angle brackets is the shape of the function: `function<void(int)>` takes an `int` and returns nothing (like `printNumber(5)`), and `function<int()>` takes nothing and returns an `int`.
 
 ## 8. How the test code in each file works

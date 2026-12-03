@@ -34,6 +34,7 @@ using namespace std;
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - function<void()> callbacks passed in by the caller (turnGreen, crossCar) — BASICS §7
+//  - bind(f, x): a function<void()> that calls f(x) later — BASICS §7
 
 namespace advanced { void run(); }
 
@@ -69,12 +70,22 @@ void crossFor(int roadId) {
     onRoad[roadId]--;
 }
 
+void countSwitch() {                // what turnGreen() does in the test: count the switches
+    switches++;
+}
+
 void runCar(int carId) {
-    int roadId = (carId % 3 == 0) ? 2 : 1;      // mix of roads
-    int direction = (roadId == 1) ? 1 + carId % 2 : 3 + carId % 2;
-    light1->carArrived(carId, roadId, direction,
-                       [] { switches++; },
-                       [roadId] { crossFor(roadId); });
+    int roadId;
+    if (carId % 3 == 0) roadId = 2;     // every third car is on road B, the rest on road A
+    else roadId = 1;
+
+    int direction;
+    if (roadId == 1) direction = 1 + carId % 2;    // road A: directions 1 and 2
+    else direction = 3 + carId % 2;                // road B: directions 3 and 4
+
+    function<void()> turnGreen = countSwitch;
+    function<void()> crossCar = bind(crossFor, roadId);   // "call crossFor(roadId) later"
+    light1->carArrived(carId, roadId, direction, turnGreen, crossCar);
 }
 
 int main() {

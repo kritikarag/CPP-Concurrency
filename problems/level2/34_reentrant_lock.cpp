@@ -91,6 +91,21 @@ void addRecursive(int depth) {      // locks again at every level of recursion
 
 void runWorker() { for (int i = 0; i < 1000; i++) addRecursive(3); }
 
+bool threw = false;                 // set by unlockFromOtherThread
+bool got = true;                    // set by tryLockFromOtherThread
+
+void unlockFromOtherThread() {      // this thread doesn't own the lock, so unlock() must throw
+    try {
+        rlock->unlock();
+    } catch (runtime_error&) {
+        threw = true;
+    }
+}
+
+void tryLockFromOtherThread() {     // must fail while main holds the lock
+    got = rlock->tryLock();
+}
+
 int main() {
     rlock = new ReentrantLock();
     vector<thread> threads;
@@ -100,13 +115,11 @@ int main() {
 
     // unlock from the wrong thread must throw
     rlock->lock();
-    bool threw = false;
-    thread intruder([&] { try { rlock->unlock(); } catch (runtime_error&) { threw = true; } });
+    thread intruder(unlockFromOtherThread);
     intruder.join();
     assert(threw);
     // tryLock from another thread fails while we hold it
-    bool got = true;
-    thread other([&] { got = rlock->tryLock(); });
+    thread other(tryLockFromOtherThread);
     other.join();
     assert(!got);
     rlock->unlock();

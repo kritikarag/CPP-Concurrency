@@ -116,7 +116,8 @@ RequestCounter* shared;
 void sendRequests(int id) {
     Request r;
     r.ip = "10.0.0." + to_string(id % 4);            // threads 0 and 4 share an IP, and so on
-    r.browserAgent = (id % 2 == 0) ? "Chrome" : "Firefox";
+    if (id % 2 == 0) r.browserAgent = "Chrome";
+    else r.browserAgent = "Firefox";
     for (int i = 0; i < 2000; i++) shared->record(r);
 }
 void readCounts() {                                   // a reader running at the same time

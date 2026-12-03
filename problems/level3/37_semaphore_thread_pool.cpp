@@ -133,7 +133,7 @@ int main() {
     {
         BoundedPool pool(4, 6);
         for (int i = 0; i < 500; i++) {
-            pool.submit([] { work(); });
+            pool.submit(work);                      // a plain function fits in function<void()>
             recordMax(++inFlight);                  // counted after submit returned
         }
     }                                               // destructor waits for everything

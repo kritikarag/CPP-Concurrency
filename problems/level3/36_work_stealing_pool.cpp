@@ -42,6 +42,7 @@ using namespace std;
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - deque: push_back / pop_back at one end, pop_front at the other — BASICS §10
+//  - bind(f, a, b): a function<void()> that calls f(a, b) later — BASICS §7
 //  - thread_local: each thread's own "which worker am I?" — BASICS §20
 //  - unique_ptr to hold mutexes in a vector (a mutex can't be copied or moved) — BASICS §15
 
@@ -166,14 +167,14 @@ void sumRange(long long lo, long long hi) {      // sums lo..hi-1
         return;
     }
     long long mid = (lo + hi) / 2;
-    pool->submit([lo, mid] { sumRange(lo, mid); });
-    pool->submit([mid, hi] { sumRange(mid, hi); });
+    pool->submit(bind(sumRange, lo, mid));       // bind: "call sumRange(lo, mid) later"
+    pool->submit(bind(sumRange, mid, hi));
 }
 
 int main() {
     pool = new WorkStealingPool(4);
     const long long N = 1000000;
-    pool->submit([N] { sumRange(0, N + 1); });
+    pool->submit(bind(sumRange, 0, N + 1));
     pool->waitIdle();
     assert(total == N * (N + 1) / 2);
     cout << "Solution 1 OK: " << pool->steals << " tasks stolen\n";
