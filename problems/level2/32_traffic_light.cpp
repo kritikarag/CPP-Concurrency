@@ -24,6 +24,8 @@
 #include <functional>
 #include <vector>
 #include <atomic>
+#include <cstdlib>
+#include <ctime>
 #include <cassert>
 using namespace std;
 
@@ -34,7 +36,6 @@ using namespace std;
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - function<void()> callbacks passed in by the caller (turnGreen, crossCar) — BASICS §7
-//  - bind(f, x): a function<void()> that calls f(x) later — BASICS §7
 
 namespace advanced { void run(); }
 
@@ -57,46 +58,59 @@ public:
 };
 
 // ---------- test ----------
-// We count cars inside per road and check a car never enters while the other road has cars in.
+// The test plays the LeetCode judge: it starts 200 car threads, each with a random direction,
+// and gives carArrived two functions to call. While a car "crosses", the test checks that no
+// car from the OTHER road is in the intersection at the same moment.
 TrafficLight* light1;
-atomic<int> onRoad[3];              // onRoad[road]: cars from that road crossing right now
-atomic<int> switches(0);
-atomic<bool> violation(false);
+mutex testMutex;                    // protects the three variables below
+int carsCrossing[3] = {0, 0, 0};    // carsCrossing[1]: road A cars inside now, [2]: road B
+bool crash = false;                 // set if both roads were ever inside together
+int lightSwitches = 0;
 
-void crossFor(int roadId) {
-    onRoad[roadId]++;
-    if (onRoad[3 - roadId] > 0) violation = true;     // the other road is in the intersection!
-    this_thread::yield();
-    onRoad[roadId]--;
+void turnGreen() {                  // the test's turnGreen(): just count the switches
+    lock_guard<mutex> lock(testMutex);
+    lightSwitches++;
 }
 
-void countSwitch() {                // what turnGreen() does in the test: count the switches
-    switches++;
+void cross(int road) {              // one car drives through on `road`
+    int otherRoad = 3 - road;       // 1 -> 2, 2 -> 1
+    {
+        lock_guard<mutex> lock(testMutex);
+        if (carsCrossing[otherRoad] > 0) crash = true;    // the other road is inside!
+        carsCrossing[road]++;                             // I'm in
+    }
+    this_thread::yield();           // stay inside a moment, so a bad light would get caught
+    {
+        lock_guard<mutex> lock(testMutex);
+        carsCrossing[road]--;                             // I'm out
+    }
 }
 
-void runCar(int carId) {
-    int roadId;
-    if (carId % 3 == 0) roadId = 2;     // every third car is on road B, the rest on road A
-    else roadId = 1;
+// carArrived wants crossCar as a function with NO arguments, so one tiny function per road:
+void crossRoadA() { cross(1); }
+void crossRoadB() { cross(2); }
 
-    int direction;
-    if (roadId == 1) direction = 1 + carId % 2;    // road A: directions 1 and 2
-    else direction = 3 + carId % 2;                // road B: directions 3 and 4
-
-    function<void()> turnGreen = countSwitch;
-    function<void()> crossCar = bind(crossFor, roadId);   // "call crossFor(roadId) later"
-    light1->carArrived(carId, roadId, direction, turnGreen, crossCar);
+void runCar(int carId, int direction) {
+    if (direction <= 2) {           // directions 1 and 2 are on road A
+        light1->carArrived(carId, 1, direction, turnGreen, crossRoadA);
+    } else {                        // directions 3 and 4 are on road B
+        light1->carArrived(carId, 2, direction, turnGreen, crossRoadB);
+    }
 }
 
 int main() {
     light1 = new TrafficLight();
+    srand(time(nullptr));
     vector<thread> cars;
-    for (int i = 0; i < 200; i++) cars.push_back(thread(runCar, i));
+    for (int i = 0; i < 200; i++) {
+        int direction = 1 + rand() % 4;     // pick in main: rand() isn't safe to call from many threads
+        cars.push_back(thread(runCar, i, direction));
+    }
     for (int i = 0; i < (int)cars.size(); i++) cars[i].join();
-    assert(!violation);
-    assert(switches > 0);
+    assert(!crash);
+    assert(lightSwitches > 0);
     delete light1;
-    cout << "Solution 1 OK\n";
+    cout << "Solution 1 OK: " << lightSwitches << " light switches, no crashes\n";
     advanced::run();
 }
 
