@@ -23,15 +23,18 @@ using namespace std;
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - lock_guard — BASICS §3
 //  - atomic<int> and ++ on it — BASICS §6
+//  - volatile (only so the lost updates show up) — BASICS "Small extras"
 
 namespace advanced { void run(); }
 
 const int N = 1000000;
 
 // ---- 1. Broken: no protection ----
-int unsafeCounter = 0;
+// volatile: forces a real load and store on every ++. Without it the optimiser turns the whole
+// loop into one "unsafeCounter += N", and the race becomes hard to see (it's still there).
+volatile int unsafeCounter = 0;
 void addUnsafe() {
-    for (int i = 0; i < N; i++) unsafeCounter++;        // load, add, store: threads can interleave
+    for (int i = 0; i < N; i++) unsafeCounter = unsafeCounter + 1;   // load, add, store: threads can interleave
 }
 
 // ---- 2. Fixed with a mutex ----
@@ -76,8 +79,8 @@ int main() {
 
 namespace advanced {
 void run() {
-    int unsafe = 0;
-    auto bad = [&] { for (int i = 0; i < N; ++i) ++unsafe; };
+    volatile int unsafe = 0;
+    auto bad = [&] { for (int i = 0; i < N; ++i) unsafe = unsafe + 1; };
     std::thread a(bad), b(bad); a.join(); b.join();
 
     int locked = 0; std::mutex m;
