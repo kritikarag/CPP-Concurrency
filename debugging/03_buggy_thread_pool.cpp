@@ -1,6 +1,9 @@
 // DEBUGGING DRILL 3 — 4 bugs. Timebox: 25 minutes.
-// A thread pool. Symptoms: tasks print wrong ids, the pool runs one task at a time even
-// with 4 workers, and the program never exits.
+// A thread pool with 4 workers runs 8 tasks that each take 100 ms.
+// Symptoms: only 2 or 3 of the 8 tasks ever print, with the wrong numbers; the ones that run,
+// run one at a time (100 ms apart, though there are 4 workers); and once more tasks run, the
+// program can hang at the end instead of printing "all done".
+// Based on: concepts/11_thread_pool.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>
@@ -9,46 +12,58 @@
 #include <vector>
 #include <functional>
 #include <chrono>
+using namespace std;
 
 class ThreadPool {
-    std::vector<std::thread> workers;
-    std::queue<std::function<void()>> tasks;
-    std::mutex m;
-    std::condition_variable cv;
-    bool stop = false;
-public:
-    explicit ThreadPool(int n) {
-        for (int i = 0; i < n; ++i) workers.emplace_back([this] {
-            for (;;) {
-                std::unique_lock lk(m);
-                cv.wait(lk, [this] { return stop || !tasks.empty(); });
-                if (stop) return;
-                auto job = tasks.front(); tasks.pop();
-                job();
-            }
-        });
+    vector<thread> workers;
+    queue<function<void()>> tasks;
+    mutex m;
+    condition_variable cv;
+    bool stopping;
+
+    void workerLoop() {
+        while (true) {
+            unique_lock<mutex> lock(m);
+            while (tasks.empty() && !stopping) cv.wait(lock);
+            if (stopping) return;
+            function<void()> task = tasks.front();
+            tasks.pop();
+            task();
+        }
     }
-    void submit(std::function<void()> f) {
-        std::lock_guard lk(m);
-        tasks.push(f);
+
+public:
+    ThreadPool(int numThreads) {
+        stopping = false;
+        for (int i = 0; i < numThreads; i++) workers.push_back(thread(&ThreadPool::workerLoop, this));
+    }
+
+    void submit(function<void()> task) {
+        lock_guard<mutex> lock(m);
+        tasks.push(task);
         cv.notify_one();
     }
+
     ~ThreadPool() {
-        stop = true;
-        for (auto& w : workers) w.join();
+        stopping = true;
+        for (int i = 0; i < (int)workers.size(); i++) workers[i].join();
     }
 };
 
+mutex printMutex;
+
+void printTask(int& id) {
+    this_thread::sleep_for(chrono::milliseconds(100));
+    lock_guard<mutex> lock(printMutex);
+    cout << "task " << id << " done\n";
+}
+
 int main() {
-    std::mutex out;
     {
         ThreadPool pool(4);
-        for (int i = 0; i < 8; ++i)
-            pool.submit([&] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                std::lock_guard lk(out);
-                std::cout << "task " << i << " done\n";
-            });
+        for (int i = 0; i < 8; i++) {
+            pool.submit(bind(printTask, ref(i)));
+        }
     }
-    std::cout << "all done\n";
+    cout << "all done\n";
 }

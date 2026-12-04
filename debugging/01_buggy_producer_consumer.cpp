@@ -1,7 +1,8 @@
 // DEBUGGING DRILL 1 — 4 bugs. Timebox: 20 minutes.
-// A bounded queue shared by 2 producers and 2 consumers. It sometimes loses items,
-// sometimes crashes, and sometimes hangs at shutdown. Find and fix every bug.
-// Answers: ANSWERS.md (don't peek).
+// A bounded queue shared by 2 producers and 2 consumers.
+// Symptoms: it sometimes loses items, sometimes crashes, and sometimes hangs at shutdown.
+// Find and fix every bug. Answers: ANSWERS.md (don't peek).
+// Based on: concepts/08_producer_consumer.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>
@@ -9,40 +10,61 @@
 #include <queue>
 #include <vector>
 #include <atomic>
+using namespace std;
 
 class Queue {
-    std::mutex m;
-    std::condition_variable cv;
-    std::queue<int> q;
-    size_t cap;
-    bool closed = false;
+    queue<int> items;
+    int capacity;
+    bool closed;
+    mutex m;
+    condition_variable cv;
+
 public:
-    explicit Queue(size_t c) : cap(c) {}
-    void push(int v) {
-        std::unique_lock lk(m);
-        if (q.size() == cap) cv.wait(lk);
-        q.push(v);
+    Queue(int capacity) {
+        this->capacity = capacity;
+        closed = false;
+    }
+
+    void push(int item) {
+        unique_lock<mutex> lock(m);
+        if ((int)items.size() == capacity) cv.wait(lock);
+        items.push(item);
         cv.notify_one();
     }
-    bool pop(int& out) {
-        std::unique_lock lk(m);
-        if (q.empty() && !closed) cv.wait(lk);
-        if (q.empty()) return false;
-        out = q.front(); q.pop();
+
+    bool pop(int& item) {
+        unique_lock<mutex> lock(m);
+        if (items.empty() && !closed) cv.wait(lock);
+        if (items.empty()) return false;
+        item = items.front();
+        items.pop();
         cv.notify_one();
         return true;
     }
-    void close() { closed = true; }
+
+    void close() {
+        closed = true;
+    }
 };
 
+Queue q(4);
+atomic<long> sum(0);
+
+void producer() {
+    for (int i = 1; i <= 10000; i++) q.push(i);
+}
+
+void consumer() {
+    int item;
+    while (q.pop(item)) sum += item;
+}
+
 int main() {
-    Queue q(4);
-    std::atomic<long> sum{0};
-    std::vector<std::thread> producers, consumers;
-    for (int p = 0; p < 2; ++p) producers.emplace_back([&] { for (int i = 1; i <= 10000; ++i) q.push(i); });
-    for (int c = 0; c < 2; ++c) consumers.emplace_back([&] { int v; while (q.pop(v)) sum += v; });
-    for (auto& t : producers) t.join();
+    vector<thread> producers, consumers;
+    for (int i = 0; i < 2; i++) producers.push_back(thread(producer));
+    for (int i = 0; i < 2; i++) consumers.push_back(thread(consumer));
+    for (int i = 0; i < 2; i++) producers[i].join();
     q.close();
-    for (auto& t : consumers) t.join();
-    std::cout << "sum = " << sum << " (expected " << 2L * 10000 * 10001 / 2 << ")\n";
+    for (int i = 0; i < 2; i++) consumers[i].join();
+    cout << "sum = " << sum << " (expected " << 2L * 10000 * 10001 / 2 << ")\n";
 }

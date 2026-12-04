@@ -92,7 +92,7 @@ Fit this in over days 12–13; systems-coding rounds often go beyond threads int
 - **Check yourself:** What does a short write mean, and what's the bug if you ignore it? In the page cache, why put a "loading" placeholder in the map before unlocking? Why can't a dirty page's frame be reused before its write-back finishes? In the backup graph, why does expiry need a queue rather than one pass?
 
 ### Day 13 — Debugging round + OS revision
-- **Drills:** [`debugging/`](debugging/): drill 1 (20 min), drill 2 (20 min), drill 3 (25 min), each under a timer, narrating out loud. Then check [ANSWERS.md](debugging/ANSWERS.md).
+- **Drills:** [`debugging/`](debugging/), each under a timer, narrating symptom → cause → fix out loud: warm up with drill 4, then drills 1, 2, 5 and 6 (one data structure each), then the bigger systems: 3, 7, 8, 9, 10 and 11. Too many for one day: do the first five here and the rest on Day 14 or in spare slots. Then check [ANSWERS.md](debugging/ANSWERS.md).
 - **Play:** [The Deadlock Empire](https://deadlockempire.github.io/): break the programs by stepping threads yourself.
 - **Revise OS MCQ topics:** scheduling algorithms, process states, context switch cost, user vs kernel threads, Peterson's algorithm, priority inversion, memory barriers, `fork()` and copy-on-write.
 

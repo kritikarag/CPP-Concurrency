@@ -1,6 +1,6 @@
 # C++ Concurrency Interview Prep
 
-A complete, self-contained prep kit for multithreading and concurrency interviews in C++20: theory notes, 36 practice problems with tested solutions ordered from easy to hard, timed debugging drills, and a day-by-day two-week plan.
+A complete, self-contained prep kit for multithreading and concurrency interviews in C++20: theory notes, 36 practice problems with tested solutions ordered from easy to hard, 11 timed debugging drills, and a day-by-day two-week plan.
 
 Every solution compiles cleanly and passes **ThreadSanitizer**, and each `main()` checks its own correctness with assertions, so you can run a file and see `OK`, or break something and see it fail.
 
@@ -104,13 +104,21 @@ Systems-coding questions often go beyond threads into memory management and file
 | 28 | [Backup Dependency Graph](problems/level3/28_backup_dependency_graph.cpp) | Recovery chains, cascading expiry, hand-built reader–writer lock | — |
 
 ## Debugging drills
-Intentionally buggy programs for "fix this code" rounds. Timebox each, then check [debugging/ANSWERS.md](debugging/ANSWERS.md).
+Intentionally buggy programs for "fix this code" rounds, written in the same beginner style as the Solution 1 code. Most are a problem's solution with bugs planted in it. Timebox each, then check [debugging/ANSWERS.md](debugging/ANSWERS.md).
 
-| Drill | Bugs | Timebox |
-|---|---|---|
-| [Producer–consumer](debugging/01_buggy_producer_consumer.cpp) | 4 | 20 min |
-| [Bank transfers](debugging/02_buggy_bank.cpp) | 3 | 20 min |
-| [Thread pool](debugging/03_buggy_thread_pool.cpp) | 4 | 25 min |
+| Drill | Built from | Bugs | Timebox |
+|---|---|---|---|
+| [Odd–even printer](debugging/04_buggy_odd_even.cpp) (warm-up) | problem 3 | 3 | 15 min |
+| [Producer–consumer](debugging/01_buggy_producer_consumer.cpp) | concept 8 | 4 | 20 min |
+| [Bank transfers](debugging/02_buggy_bank.cpp) | problem 33 | 3 | 20 min |
+| [Linked-list stack](debugging/05_buggy_stack.cpp) | problem 7 | 4 | 20 min |
+| [Reader–writer lock](debugging/06_buggy_reader_writer.cpp) | problem 9 | 3 | 20 min |
+| [Thread pool](debugging/03_buggy_thread_pool.cpp) | concept 11 | 4 | 25 min |
+| [LRU cache](debugging/07_buggy_lru_cache.cpp) | problem 13 | 3 | 20 min |
+| [Web crawler](debugging/08_buggy_web_crawler.cpp) | problem 18 | 3 | 25 min |
+| [Job scheduler](debugging/09_buggy_job_scheduler.cpp) | problem 19 | 3 | 25 min |
+| [Delayed task scheduler](debugging/10_buggy_delayed_scheduler.cpp) | problem 17 | 4 | 25 min |
+| [Restaurant pipeline](debugging/11_buggy_restaurant.cpp) | problem 35 | 3 | 25 min |
 
 ## Where else to practise
 - [LeetCode Concurrency](https://leetcode.com/problemset/concurrency/) — the online judge for the LC problems above.
