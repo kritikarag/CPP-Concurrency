@@ -106,46 +106,89 @@ public:
     }
 };
 
-// ---------- test ----------
-mutex logMutex;
-vector<string> runOrder;
-void record(string name) {
-    this_thread::sleep_for(chrono::milliseconds(20));
-    lock_guard<mutex> lock(logMutex);
-    runOrder.push_back(name);
-}
-void build()   { record("build"); }
-void test()    { record("test"); }
-void lint()    { record("lint"); }
-void package() { record("package"); }
-void deploy()  { record("deploy"); }
-void docs()    { record("docs"); }
-void doNothing() {}
+// ---------- example ----------
+// A small build pipeline (times in ms). Arrows point from a job to the jobs that need it:
+//
+//     build (100) --+--> test (150) --+--> package (60) --> deploy (40)
+//                   |                 |
+//                   +--> lint (50) ---+
+//
+//     docs (80) needs nothing
+//
+// With 4 workers: build and docs start together; test and lint start together once build is
+// done; package waits for BOTH of them; deploy goes last. About 350 ms in total, against
+// 480 ms if the jobs ran one after another.
 
-int positionOf(string name) {
-    for (int i = 0; i < (int)runOrder.size(); i++) if (runOrder[i] == name) return i;
-    return -1;
+const int BUILD = 0, TEST = 1, LINT = 2, PACKAGE = 3, DEPLOY = 4, DOCS = 5;
+string jobName[6] = {"build", "test", "lint", "package", "deploy", "docs"};
+int jobTimeMs[6]  = {100, 150, 50, 60, 40, 80};
+int startedAt[6], finishedAt[6];        // each job writes only its own slot: no lock needed
+
+chrono::steady_clock::time_point t0;
+mutex printMutex;
+
+int nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - t0).count();
 }
+
+void say(string text) {
+    lock_guard<mutex> lock(printMutex);
+    cout << text << "\n";
+}
+
+void runJob(int id) {                   // what every job does: print, "work", print
+    startedAt[id] = nowMs();
+    say("  " + to_string(startedAt[id]) + " ms: start  " + jobName[id]);
+    this_thread::sleep_for(chrono::milliseconds(jobTimeMs[id]));
+    finishedAt[id] = nowMs();
+    say("  " + to_string(finishedAt[id]) + " ms: finish " + jobName[id]);
+}
+
+void doNothing() {}
 
 int main() {
     JobScheduler s;
-    int b = s.addJob(build), t = s.addJob(test), l = s.addJob(lint);
-    int p = s.addJob(package), d = s.addJob(deploy);
-    s.addJob(docs);                                      // no dependencies
-    s.dependsOn(t, b); s.dependsOn(l, b);
-    s.dependsOn(p, t); s.dependsOn(p, l);
-    s.dependsOn(d, p);
-    assert(s.runAll(4));
-    assert(positionOf("build") < positionOf("test") && positionOf("build") < positionOf("lint"));
-    assert(positionOf("package") < positionOf("deploy"));
-    for (string name : runOrder) cout << name << " ";
-    cout << "\n";
+    // Add the jobs in id order, so addJob returns BUILD, TEST, ... in turn.
+    // bind(runJob, BUILD) = "call runJob(BUILD) later" (BASICS §7).
+    s.addJob(bind(runJob, BUILD));
+    s.addJob(bind(runJob, TEST));
+    s.addJob(bind(runJob, LINT));
+    s.addJob(bind(runJob, PACKAGE));
+    s.addJob(bind(runJob, DEPLOY));
+    s.addJob(bind(runJob, DOCS));
 
-    JobScheduler cyclic;
-    int x = cyclic.addJob(doNothing), y = cyclic.addJob(doNothing), w = cyclic.addJob(doNothing);
-    cyclic.dependsOn(y, x); cyclic.dependsOn(w, y); cyclic.dependsOn(y, w);   // y and w wait on each other
-    assert(!cyclic.runAll(2));
-    cout << "Cycle detected\nSolution 1 OK\n";
+    s.dependsOn(TEST, BUILD);           // test needs build
+    s.dependsOn(LINT, BUILD);           // lint needs build
+    s.dependsOn(PACKAGE, TEST);         // package needs test...
+    s.dependsOn(PACKAGE, LINT);         // ...and lint
+    s.dependsOn(DEPLOY, PACKAGE);       // deploy needs package
+
+    cout << "Running the build pipeline with 4 workers:\n";
+    t0 = chrono::steady_clock::now();
+    bool allRan = s.runAll(4);
+    assert(allRan);
+
+    // Every job must start only after each job it depends on has finished.
+    assert(startedAt[TEST] >= finishedAt[BUILD]);
+    assert(startedAt[LINT] >= finishedAt[BUILD]);
+    assert(startedAt[PACKAGE] >= finishedAt[TEST]);
+    assert(startedAt[PACKAGE] >= finishedAt[LINT]);
+    assert(startedAt[DEPLOY] >= finishedAt[PACKAGE]);
+    cout << "All 6 jobs done in " << finishedAt[DEPLOY] << " ms (one after another: 480 ms)\n\n";
+
+    // A cycle: B needs A, C needs B, and B also needs C. B and C wait for each other,
+    // so neither can ever start. runAll must notice this and return false, not hang.
+    JobScheduler broken;
+    int a = broken.addJob(doNothing);
+    int b = broken.addJob(doNothing);
+    int c = broken.addJob(doNothing);
+    broken.dependsOn(b, a);
+    broken.dependsOn(c, b);
+    broken.dependsOn(b, c);
+    bool brokenRan = broken.runAll(2);
+    assert(!brokenRan);
+    cout << "Cycle example: runAll returned false (only job A could run)\n";
+    cout << "Solution 1 OK\n";
     advanced::run();
 }
 
