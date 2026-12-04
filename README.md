@@ -81,7 +81,7 @@ Running a file tests both and prints `Solution 1 OK` and `Solution 2 OK`.
 | # | Problem | Key idea | Practice online |
 |---|---|---|---|
 | 16 | [Token-bucket Rate Limiter](problems/level3/16_token_bucket_rate_limiter.cpp) | Lazy refill, sleep outside lock | — |
-| 17 | [Delayed Task Scheduler](problems/level3/17_delayed_task_scheduler.cpp) | Min-heap + `wait_until` | — |
+| 17 | [Delayed Task Scheduler](problems/level3/17_delayed_task_scheduler.cpp) | Min-heap + `wait_until`; simplest version is a producer/consumer queue | — |
 | 18 | [Multithreaded Web Crawler](problems/level3/18_multithreaded_web_crawler.cpp) | Termination via in-flight count | [LC 1242](https://leetcode.com/problems/web-crawler-multithreaded/) (Premium) |
 | 19 | [Job Scheduler with Dependencies](problems/level3/19_job_scheduler_dag.cpp) | Parallel topological sort | — |
 | 20 | [Parallel File Copy](problems/level3/20_parallel_file_copy.cpp) | Chunks, checksums, resume, retries | — |

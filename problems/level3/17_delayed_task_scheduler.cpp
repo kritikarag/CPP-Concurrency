@@ -1,8 +1,14 @@
 // Delayed / scheduled task executor.
 // schedule(task, delay) runs the task after `delay`; tasks run in deadline order.
-// Core: a min-heap by deadline + one condition variable with wait_until on the earliest deadline.
-// The subtle case: a new task with an EARLIER deadline arrives while the dispatcher is asleep
-// waiting for a later one — notify so it wakes and recomputes.
+// Core: a min-heap by deadline + one condition variable, waiting until the earliest deadline.
+// The subtle case: a new task with an EARLIER deadline arrives while the consumer is asleep
+// waiting for a later one — push() must notify so it wakes and recomputes.
+//
+// Three versions, simplest first:
+//   Solution 1: a DelayedQueue with push/pop, and main starts a producer and a consumer thread
+//               (the same shape as the bounded blocking queue, problem 8).
+//   Solution 2: a Scheduler class that starts its own background thread and runs functions.
+//   Solution 3: advanced C++ (FIFO for equal deadlines, lambdas, move).
 #include <iostream>
 #include <thread>
 #include <mutex>
@@ -17,16 +23,114 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// Like the bounded queue: push() and pop(), with main starting a producer and a consumer.
 // =====================================================================================
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - priority_queue of pairs with greater<>: smallest (earliest) on top — BASICS §10
+//  - cv.wait_for(lock, time): sleep for a while OR until a notify — BASICS §9
+//  - chrono::steady_clock and duration_cast, wrapped in nowMs() so the rest is plain numbers — BASICS §9
+
+namespace ownThread { void run(); }
+namespace advanced { void run(); }
+
+// Milliseconds since the program started: a plain number is easier to read than chrono types.
+chrono::steady_clock::time_point startTime = chrono::steady_clock::now();
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - startTime).count();
+}
+
+class DelayedQueue {
+    // Each entry is (dueTime, taskId). greater<> turns the priority_queue into a MIN-heap,
+    // so the task with the SMALLEST due time is always on top.
+    priority_queue<pair<long long, int>, vector<pair<long long, int>>, greater<pair<long long, int>>> tasks;
+    bool closed;
+    mutex m;
+    condition_variable cv;
+
+public:
+    DelayedQueue() {
+        closed = false;
+    }
+
+    // Called by the producer: "run task `taskId` after `delayMs` milliseconds".
+    void push(int taskId, int delayMs) {
+        lock_guard<mutex> lock(m);
+        tasks.push(make_pair(nowMs() + delayMs, taskId));
+        cv.notify_one();        // the new task may be due EARLIER than the one pop() is waiting for
+    }
+
+    // Called by the consumer. Waits until the earliest task is due, then gives it back.
+    // Returns false when the queue is closed and empty: time to stop.
+    bool pop(int& taskId) {
+        unique_lock<mutex> lock(m);
+        while (true) {
+            if (tasks.empty()) {
+                if (closed) return false;          // nothing left and nothing coming
+                cv.wait(lock);                     // sleep until push() or close()
+                continue;                          // woke up: check everything again
+            }
+            long long due = tasks.top().first;
+            long long now = nowMs();
+            if (now < due) {                       // earliest task isn't due yet
+                cv.wait_for(lock, chrono::milliseconds(due - now));   // sleep till then, or a push
+                continue;                          // woke up: the earliest task may have changed
+            }
+            taskId = tasks.top().second;           // due now: hand it out
+            tasks.pop();
+            return true;
+        }
+    }
+
+    void close() {                                 // "no more tasks are coming"
+        lock_guard<mutex> lock(m);
+        closed = true;
+        cv.notify_all();
+    }
+};
+
+DelayedQueue q;
+vector<int> runOrder;                              // only the consumer writes this
+
+void producer() {
+    q.push(1, 300);                                // task 1: run at ~300 ms
+    q.push(2, 100);                                // task 2: run at ~100 ms
+    this_thread::sleep_for(chrono::milliseconds(50));
+    q.push(3, 100);                                // task 3: pushed at 50 ms, run at ~150 ms
+    q.close();
+}
+
+void consumer() {
+    int taskId;
+    while (q.pop(taskId)) {                        // blocks until a task is due
+        cout << "running task " << taskId << " at " << nowMs() << " ms\n";
+        runOrder.push_back(taskId);
+    }
+}
+
+int main() {
+    thread p(producer);
+    thread c(consumer);
+    p.join();
+    c.join();
+    assert(runOrder.size() == 3 && runOrder[0] == 2 && runOrder[1] == 3 && runOrder[2] == 1);
+    cout << "Solution 1 OK: order 2, 3, 1\n";
+    ownThread::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the same scheduler as a class that owns its thread and runs any function.
+// This is the shape interviewers usually expect for "design a scheduler". Read after Solution 1.
+// =====================================================================================
+
+namespace ownThread {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - priority_queue with a custom comparator (earliest first) — BASICS §10
 //  - cv.wait_until(lock, time): sleep until a deadline OR a notify — BASICS §9
 //  - thread(&Scheduler::dispatchLoop, this): a class starting its own thread — BASICS §8
 //  - lock.unlock() / lock.lock() around running the task — BASICS §4
-
-namespace advanced { void run(); }
 
 // A task and the time it should run.
 struct ScheduledTask {
@@ -108,7 +212,7 @@ void taskA() { lock_guard<mutex> lock(orderMutex); order += 'A'; }
 void taskB() { lock_guard<mutex> lock(orderMutex); order += 'B'; }
 void taskC() { lock_guard<mutex> lock(orderMutex); order += 'C'; }
 
-int main() {
+void run() {
     {
         Scheduler s;
         s.schedule(taskC, 300);
@@ -118,13 +222,13 @@ int main() {
         this_thread::sleep_for(chrono::milliseconds(400));
     }
     assert(order == "ABC");
-    cout << "Order: " << order << "\nSolution 1 OK\n";
-    advanced::run();
+    cout << "Solution 2 OK: order " << order << "\n";
 }
+}  // namespace ownThread
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -177,7 +281,7 @@ void run() {
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
     }
     assert(order == "ABC");
-    std::cout << "Order: " << order << "\nSolution 2 OK\n";
+    std::cout << "Order: " << order << "\nSolution 3 OK\n";
 }
 // Follow-ups: run tasks on a worker pool instead of the dispatcher thread; cancel(id)
 // (lazy deletion with a cancelled set); recurring tasks (re-push with next deadline).
