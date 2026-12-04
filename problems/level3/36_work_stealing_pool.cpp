@@ -33,20 +33,134 @@
 #include <future>
 #include <random>
 #include <cassert>
+#include <chrono>
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - vector<deque<int>>: one deque of tasks per worker — BASICS §10
+//  - deque: push_back / pop_back at one end, pop_front at the other — BASICS §10
+
+// The simplest work-stealing pool: every worker has its OWN deque of tasks, but one mutex
+// protects all of them (simple and correct). A worker takes from the BACK of its own deque;
+// when that's empty it steals from the FRONT of another worker's deque. Tasks here are just
+// numbers. Solution 2 gives each deque its own lock and lets running tasks submit new ones.
+class WorkStealingPool {
+    vector<deque<int>> queues;      // queues[w] = tasks waiting for worker w
+    vector<thread> workers;
+    mutex m;
+    condition_variable cv;
+    int pending;                    // tasks submitted but not finished yet
+    bool stopping;
+
+    // Find a task for worker `me`. Call only while holding the lock.
+    bool takeTask(int me, int& task) {
+        if (!queues[me].empty()) {                  // my own deque first, newest task
+            task = queues[me].back();
+            queues[me].pop_back();
+            return true;
+        }
+        for (int other = 0; other < (int)queues.size(); other++) {
+            if (other != me && !queues[other].empty()) {
+                task = queues[other].front();       // steal someone else's OLDEST task
+                queues[other].pop_front();
+                steals++;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void workerLoop(int me) {
+        while (true) {
+            int task;
+            {
+                unique_lock<mutex> lock(m);
+                while (!takeTask(me, task)) {       // nothing anywhere: sleep, or quit if stopping
+                    if (stopping) return;
+                    cv.wait(lock);
+                }
+            }
+            runTask(me, task);                      // the work itself, without the lock
+            {
+                lock_guard<mutex> lock(m);
+                pending--;
+                if (pending == 0) cv.notify_all();  // wake waitAll()
+            }
+        }
+    }
+
+public:
+    int steals = 0;                                 // only changed while holding the lock
+    vector<int> ranBy;                              // ranBy[task] = worker that ran it (for the test)
+
+    WorkStealingPool(int numWorkers, int numTasks) : queues(numWorkers), ranBy(numTasks, -1) {
+        pending = 0;
+        stopping = false;
+        for (int w = 0; w < numWorkers; w++) workers.push_back(thread(&WorkStealingPool::workerLoop, this, w));
+    }
+
+    void submit(int worker, int task) {             // put a task on one worker's deque
+        lock_guard<mutex> lock(m);
+        queues[worker].push_back(task);
+        pending++;
+        cv.notify_all();                            // ANY idle worker may steal it, so wake them all
+    }
+
+    void waitAll() {                                // block until every task has finished
+        unique_lock<mutex> lock(m);
+        while (pending > 0) cv.wait(lock);
+    }
+
+    void runTask(int me, int task) {
+        this_thread::sleep_for(chrono::microseconds(200));    // pretend to work
+        ranBy[task] = me;                           // each task has its own slot: no lock needed
+    }
+
+    ~WorkStealingPool() {
+        {
+            lock_guard<mutex> lock(m);
+            stopping = true;
+        }
+        cv.notify_all();
+        for (int i = 0; i < (int)workers.size(); i++) workers[i].join();
+    }
+};
+
+// ---------- test ----------
+int main() {
+    WorkStealingPool pool(4, 400);
+    for (int t = 0; t < 400; t++) pool.submit(0, t);   // ALL tasks on worker 0: the others must steal
+    pool.waitAll();
+    int ranByOthers = 0;
+    for (int t = 0; t < 400; t++) {
+        assert(pool.ranBy[t] != -1);                // every task ran
+        if (pool.ranBy[t] != 0) ranByOthers++;
+    }
+    cout << "Solution 1 OK: " << ranByOthers << " of 400 tasks were stolen by other workers\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - deque: push_back / pop_back at one end, pop_front at the other — BASICS §10
 //  - bind(f, a, b): a function<void()> that calls f(a, b) later — BASICS §7
 //  - thread_local: each thread's own "which worker am I?" — BASICS §20
 //  - unique_ptr to hold mutexes in a vector (a mutex can't be copied or moved) — BASICS §15
-
-namespace advanced { void run(); }
 
 thread_local int myWorkerIndex = -1;          // -1 = not a pool thread
 
@@ -171,24 +285,24 @@ void sumRange(long long lo, long long hi) {      // sums lo..hi-1
     pool->submit(bind(sumRange, mid, hi));
 }
 
-int main() {
+void run() {
     pool = new WorkStealingPool(4);
     const long long N = 1000000;
     pool->submit(bind(sumRange, 0, N + 1));
     pool->waitIdle();
     assert(total == N * (N + 1) / 2);
-    cout << "Solution 1 OK: " << pool->steals << " tasks stolen\n";
+    cout << "Solution 2 OK: " << pool->steals << " tasks stolen\n";
     delete pool;
-    advanced::run();
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same design with idiomatic C++, plus:
+// SOLUTION 3 — advanced. Same design with idiomatic C++, plus:
 //  - thieves use try_lock and pick a random victim, so they never queue up behind a busy deque;
 //  - submit returns a future, and tasks can wait for sub-tasks WITHOUT blocking a worker
 //    ("help while waiting": run other tasks until the result is ready, else 4 workers all
 //    waiting on children would deadlock the pool).
-// Read after Solution 1.
+// Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -284,7 +398,7 @@ void run() {
     auto f = p.submit([&p] { return fib(p, 25); });
     long long r = p.await(f);
     assert(r == 75025);
-    std::cout << "Solution 2 OK: fib(25) = " << r << " with " << p.steals << " random steals\n";
+    std::cout << "Solution 3 OK: fib(25) = " << r << " with " << p.steals << " random steals\n";
 }
 // Discuss: why newest-first for the owner and oldest-first for thieves (cache locality vs big
 // chunks); why a naive "future.get() inside a task" can deadlock a fixed-size pool (all workers

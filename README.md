@@ -47,7 +47,9 @@ Every problem file contains **two solutions**:
 - **Solution 1 — beginner-friendly.** A plain class with `while (...) cv.wait(lock)`, simple names, and a test built from ordinary functions. Read and write this one first; it's also the style to use in an interview.
 - **Solution 2 — advanced.** The same ideas with more idiomatic C++ (RAII helpers, lambdas, templates, `std::optional`), plus extra variants and follow-up discussion.
 
-Running a file tests both and prints `Solution 1 OK` and `Solution 2 OK`.
+Eight of the bigger problems (13, 17, 20, 22, 23, 25, 27, 36) have **three**: Solution 1 is the simplest version that works (one mutex, plain containers, no follow-ups), Solution 2 is the fuller interview answer that adds the follow-ups, and Solution 3 is the advanced one.
+
+Running a file tests every solution in it and prints `Solution 1 OK`, `Solution 2 OK`, and so on.
 
 ### Level 1 — Ordering threads
 | # | Problem | Key idea | Practice online |

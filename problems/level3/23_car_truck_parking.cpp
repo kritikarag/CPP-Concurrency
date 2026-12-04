@@ -25,15 +25,117 @@
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - a vector<int> of slots where 0 = free and anything else = the ticket parked there
+
+// The simplest thread-safe parking lot: one mutex around every method. A car needs one free
+// slot, a truck two ADJACENT free slots. If there's no space, the call returns -1 straight
+// away. (Waiting for space, with a time limit, is the follow-up in Solution 2.)
+class ParkingLot {
+    vector<int> slots;              // slots[i] == 0: free; otherwise the ticket parked there
+    int nextTicket;
+    mutex m;
+
+public:
+    ParkingLot(int size) {
+        slots = vector<int>(size, 0);
+        nextTicket = 1;
+    }
+
+    int parkCar() {                 // returns the slot, or -1 if the lot is full
+        lock_guard<mutex> lock(m);
+        for (int i = 0; i < (int)slots.size(); i++) {
+            if (slots[i] == 0) {
+                slots[i] = nextTicket;
+                nextTicket++;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    int parkTruck() {               // returns the first of two slots, or -1
+        lock_guard<mutex> lock(m);
+        for (int i = 0; i + 1 < (int)slots.size(); i++) {
+            if (slots[i] == 0 && slots[i + 1] == 0) {
+                slots[i] = nextTicket;
+                slots[i + 1] = nextTicket;      // same ticket in both slots
+                nextTicket++;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    void leave(int slot, bool isTruck) {
+        lock_guard<mutex> lock(m);
+        slots[slot] = 0;
+        if (isTruck) slots[slot + 1] = 0;
+    }
+
+    int freeSlots() {
+        lock_guard<mutex> lock(m);
+        int count = 0;
+        for (int i = 0; i < (int)slots.size(); i++) {
+            if (slots[i] == 0) count++;
+        }
+        return count;
+    }
+};
+
+// ---------- test ----------
+ParkingLot busyLot(20);
+
+void driver(int id) {               // park and leave over and over
+    for (int i = 0; i < 2000; i++) {
+        if ((i + id) % 3 == 0) {
+            int s = busyLot.parkTruck();
+            if (s != -1) busyLot.leave(s, true);
+        } else {
+            int s = busyLot.parkCar();
+            if (s != -1) busyLot.leave(s, false);
+        }
+    }
+}
+
+int main() {
+    // Fragmentation: fill with cars, then free every second slot.
+    ParkingLot lot(10);
+    int carSlot[10];
+    for (int i = 0; i < 10; i++) carSlot[i] = lot.parkCar();
+    for (int i = 1; i < 10; i += 2) lot.leave(carSlot[i], false);
+    assert(lot.freeSlots() == 5);
+    assert(lot.parkTruck() == -1);              // 5 free, but no two side by side
+    lot.leave(carSlot[0], false);               // now slots 0 and 1 are free
+    assert(lot.parkTruck() == 0);
+    cout << "Fragmentation handled\n";
+
+    vector<thread> drivers;
+    for (int i = 0; i < 6; i++) drivers.push_back(thread(driver, i));
+    for (int i = 0; i < 6; i++) drivers[i].join();
+    assert(busyLot.freeSlots() == 20);          // everyone left: the lot is empty again
+    cout << "Solution 1 OK\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - a vector<int> of slots where 0 = free and anything else = the ticket parked there
 //  - wait_until + cv_status::timeout for a parking attempt with a time limit — BASICS §9
-
-namespace advanced { void run(); }
 
 // slots[i] == 0 means free; otherwise it holds the ticket number of the vehicle parked there.
 class ParkingLot {
@@ -132,7 +234,7 @@ void driver(int seed) {
     for (auto p : parked) busyLot.leave(p.first, p.second);
 }
 
-int main() {
+void run() {
     // Fragmentation: fill with cars, then free every second slot.
     vector<int> carSlot(10);
     for (int i = 0; i < 10; i++) carSlot[i] = lot.parkCar();
@@ -151,13 +253,13 @@ int main() {
     for (int i = 0; i < 6; i++) drivers.push_back(thread(driver, i + 1));
     for (int i = 0; i < 6; i++) drivers[i].join();
     assert(busyLot.freeSlots() == 40);                      // everyone left: lot is empty again
-    cout << "Solution 1 OK\n";
-    advanced::run();
+    cout << "Solution 2 OK\n";
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -302,7 +404,7 @@ void run() {
     stress(smart,    "B. mutex, hole-first cars ", f2);
     stress(lockFree, "C. per-slot CAS           ", f3);
     assert(firstFit.invariantHolds() && smart.invariantHolds());
-    std::cout << "Solution 2 OK\n";
+    std::cout << "Solution 3 OK\n";
 }
 // Interview follow-ups:
 //  - Truck starvation: under a steady stream of cars, a waiting truck may never see a free pair.

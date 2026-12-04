@@ -23,18 +23,102 @@
 #include <memory>
 #include <algorithm>
 #include <cassert>
+#include <utility>
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - vector of pairs, with insert/erase at a position: items.begin() + i means "position i" — BASICS §10
+
+// The simplest thread-safe LRU cache: a vector of (key, value) pairs, most recently used first,
+// and one mutex. Finding a key means walking the vector, so get/put are O(n). That's fine to
+// start with; say so, then offer the O(1) version (Solution 2) if the interviewer wants it.
+class LRUCache {
+    int capacity;
+    vector<pair<int, int>> items;       // (key, value); items[0] = most recently used
+    mutex m;
+
+    // Position of `key` in items, or -1. Call only while holding the lock.
+    int findIndex(int key) {
+        for (int i = 0; i < (int)items.size(); i++) {
+            if (items[i].first == key) return i;
+        }
+        return -1;
+    }
+
+public:
+    LRUCache(int capacity) {
+        this->capacity = capacity;
+    }
+
+    int get(int key) {
+        lock_guard<mutex> lock(m);      // get changes the order too, so it needs the lock
+        int i = findIndex(key);
+        if (i == -1) return -1;
+        pair<int, int> item = items[i];
+        items.erase(items.begin() + i);             // take it out...
+        items.insert(items.begin(), item);          // ...and put it at the front: just used
+        return item.second;
+    }
+
+    void put(int key, int value) {
+        lock_guard<mutex> lock(m);
+        int i = findIndex(key);
+        if (i != -1) {
+            items.erase(items.begin() + i);         // already there: remove the old entry
+        } else if ((int)items.size() == capacity) {
+            items.pop_back();                       // full: evict the least recently used (last)
+        }
+        items.insert(items.begin(), make_pair(key, value));
+    }
+};
+
+// ---------- test ----------
+LRUCache cache(100);
+
+void worker(int id) {
+    for (int i = 0; i < 20000; i++) {
+        int key = (i * 7 + id) % 300;
+        int value = cache.get(key);
+        if (value == -1) cache.put(key, key * 10);
+        else assert(value == key * 10);
+    }
+}
+
+int main() {
+    LRUCache small(2);
+    small.put(1, 1);
+    small.put(2, 2);
+    assert(small.get(1) == 1);          // key 1 is now the most recently used
+    small.put(3, 3);                    // so this evicts key 2
+    assert(small.get(2) == -1);
+    assert(small.get(1) == 1 && small.get(3) == 3);
+
+    vector<thread> threads;
+    for (int i = 0; i < 8; i++) threads.push_back(thread(worker, i));
+    for (int i = 0; i < 8; i++) threads[i].join();
+    cout << "Solution 1 OK\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - list + iterators + splice, unordered_map, pair — BASICS §10
 //  - auto — BASICS §13
-
-namespace advanced { void run(); }
 
 // LeetCode 146 + one mutex.
 class LRUCache {
@@ -89,7 +173,7 @@ void worker(int id) {
     }
 }
 
-int main() {
+void run() {
     LRUCache small(2);
     small.put(1, 1); small.put(2, 2);
     assert(small.get(1) == 1);
@@ -99,13 +183,13 @@ int main() {
     vector<thread> threads;
     for (int i = 0; i < 8; i++) threads.push_back(thread(worker, i));
     for (int i = 0; i < 8; i++) threads[i].join();
-    cout << "Solution 1 OK\n";
-    advanced::run();
+    cout << "Solution 2 OK\n";
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -171,6 +255,6 @@ void run() {
     });
     for (auto& t : ts) t.join();
     assert(shared.size() <= 100);
-    std::cout << "Solution 2 OK: single-lock and sharded LRU, values always consistent\n";
+    std::cout << "Solution 3 OK: single-lock and sharded LRU, values always consistent\n";
 }
 }  // namespace advanced

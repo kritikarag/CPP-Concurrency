@@ -27,16 +27,94 @@
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - function<void()>: "any piece of code to run later" — BASICS §7
+//  - thread(&ThreadPool::workerLoop, this): a class starting its own threads — BASICS §8
+
+// The plain thread pool: a queue of tasks, N workers that take and run them, and a clean
+// shutdown. Write this first; the interview follow-ups (exceptions, timeouts, reclaiming idle
+// threads) are added one at a time in Solution 2.
+class ThreadPool {
+    vector<thread> workers;
+    queue<function<void()>> tasks;
+    mutex m;
+    condition_variable cv;
+    bool stopping;
+
+    void workerLoop() {
+        while (true) {
+            function<void()> task;
+            {
+                unique_lock<mutex> lock(m);
+                while (tasks.empty() && !stopping) cv.wait(lock);   // nothing to do: sleep
+                if (tasks.empty()) return;                           // stopping and nothing left
+                task = tasks.front();
+                tasks.pop();
+            }
+            task();                                                  // run it WITHOUT the lock
+        }
+    }
+
+public:
+    ThreadPool(int numThreads) {
+        stopping = false;
+        for (int i = 0; i < numThreads; i++) workers.push_back(thread(&ThreadPool::workerLoop, this));
+    }
+
+    void submit(function<void()> task) {
+        lock_guard<mutex> lock(m);
+        tasks.push(task);
+        cv.notify_one();
+    }
+
+    ~ThreadPool() {                     // finish the queued tasks, then stop
+        {
+            lock_guard<mutex> lock(m);
+            stopping = true;
+        }
+        cv.notify_all();
+        for (int i = 0; i < (int)workers.size(); i++) workers[i].join();
+    }
+};
+
+// ---------- test ----------
+mutex countMutex;
+int tasksDone = 0;
+
+void smallTask() {
+    lock_guard<mutex> lock(countMutex);
+    tasksDone++;
+}
+
+int main() {
+    {
+        ThreadPool pool(4);
+        for (int i = 0; i < 100; i++) pool.submit(smallTask);
+    }                                   // destructor waits for all 100 tasks
+    assert(tasksDone == 100);
+    cout << "Solution 1 OK: 100 tasks ran\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - try / catch to stop a throwing task from killing its worker — BASICS §11
 //  - thread(&ThreadPool::workerLoop, this) — BASICS §8
 //  - atomic<bool> as a "please stop" flag for timeouts — BASICS §6
-
-namespace advanced { void run(); }
 
 // A plain thread pool, then the three follow-ups added one at a time, each marked FOLLOW-UP.
 class ThreadPool {
@@ -106,7 +184,7 @@ struct CancelFlag {
 };
 
 // FOLLOW-UP 3: reclaiming threads. Keep `coreThreads` always; extra threads that sit idle
-// longer than `idleTimeout` exit. Shown in Solution 2's Executor (wait_for + live-thread count).
+// longer than `idleTimeout` exit. Shown in Solution 3's Executor (wait_for + live-thread count).
 
 // ---------- test ----------
 atomic<int> completed(0);
@@ -122,7 +200,7 @@ void longTask() {
     }
 }
 
-int main() {
+void run() {
     vector<string> errors;
     {
         ThreadPool pool(4);
@@ -137,13 +215,13 @@ int main() {
         errors = pool.errors;
     }                                          // destructor waits for workers
     assert(completed == 21 && errors.size() == 1 && stoppedEarly);
-    cout << "Solution 1 OK: exception caught (" << errors[0] << "), long task cancelled\n";
-    advanced::run();
+    cout << "Solution 2 OK: exception caught (" << errors[0] << "), long task cancelled\n";
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -271,7 +349,7 @@ void run() {
     std::this_thread::sleep_for(400ms);                          // > keepAlive
     std::cout << "Threads at peak: " << peak << ", after idling: " << ex.liveThreads() << "\n";
     assert(peak > 2 && peak <= 6 && ex.liveThreads() == 2);
-    std::cout << "Solution 2 OK\n";
+    std::cout << "Solution 3 OK\n";
 }
 // Discussion points:
 //  - Why not std::thread::detach + kill on timeout? There is no safe kill: the thread may hold

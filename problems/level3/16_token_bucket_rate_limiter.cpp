@@ -18,10 +18,16 @@ using namespace std;
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
-//  - chrono and steady_clock: measuring elapsed time — BASICS §9
+//  - nowMs(): milliseconds since the program started, so the rest is plain numbers — BASICS §9
 //  - computing refills lazily from elapsed time (no background thread)
 
 namespace advanced { void run(); }
+
+// Milliseconds since the program started. The chrono details live only here.
+chrono::steady_clock::time_point programStart = chrono::steady_clock::now();
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - programStart).count();
+}
 
 // Token bucket: the bucket holds up to `capacity` tokens and gains `ratePerSecond` tokens every
 // second. Each request spends one token. No tokens left -> request rejected.
@@ -30,15 +36,15 @@ class RateLimiter {
     double capacity;
     double ratePerSecond;
     double tokens;
-    chrono::steady_clock::time_point lastRefill;    // steady_clock never jumps (unlike wall time)
+    long long lastRefillMs;             // when we last added tokens
 
     // Add the tokens earned since the last refill. Called with the lock held.
     void refill() {
-        auto now = chrono::steady_clock::now();
-        // now - lastRefill is a duration; duration<double>(...).count() turns it into seconds (BASICS §9)
-        double seconds = chrono::duration<double>(now - lastRefill).count();
-        tokens = min(capacity, tokens + seconds * ratePerSecond);
-        lastRefill = now;
+        long long now = nowMs();
+        double seconds = (now - lastRefillMs) / 1000.0;
+        tokens = tokens + seconds * ratePerSecond;
+        if (tokens > capacity) tokens = capacity;   // the bucket can't overflow
+        lastRefillMs = now;
     }
 
 public:
@@ -46,7 +52,7 @@ public:
         this->capacity = capacity;
         this->ratePerSecond = ratePerSecond;
         tokens = capacity;                          // start full: allows an initial burst
-        lastRefill = chrono::steady_clock::now();
+        lastRefillMs = nowMs();
     }
 
     // Non-blocking: true if allowed.
@@ -69,25 +75,25 @@ public:
 // ---------- test ----------
 RateLimiter limiter(10, 100);           // burst of 10, then 100 per second
 atomic<int> allowed(0);             // atomic: all 8 client threads count into it (BASICS §6)
-chrono::steady_clock::time_point testStart;
+long long testStartMs;
 
 void client() {
-    while (chrono::steady_clock::now() - testStart < chrono::milliseconds(500)) {
+    while (nowMs() - testStartMs < 500) {           // keep trying for half a second
         if (limiter.tryAcquire()) allowed++;
     }
 }
 
 int main() {
-    testStart = chrono::steady_clock::now();
+    testStartMs = nowMs();
     vector<thread> clients;
     for (int i = 0; i < 8; i++) clients.push_back(thread(client));
     for (int i = 0; i < 8; i++) clients[i].join();
     cout << "Allowed in 0.5 s: " << allowed << " (expected about 10 + 50 = 60)\n";
     assert(allowed >= 50 && allowed <= 70);
 
-    auto start = chrono::steady_clock::now();
+    long long start = nowMs();
     for (int i = 0; i < 20; i++) limiter.acquire();
-    auto ms = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - start).count();
+    long long ms = nowMs() - start;
     cout << "20 blocking acquires took " << ms << " ms\nSolution 1 OK\n";
     advanced::run();
 }

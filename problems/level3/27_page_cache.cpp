@@ -26,12 +26,106 @@
 #include <unordered_map>
 #include <random>
 #include <cassert>
+#include <map>
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - map<int, string> for the pages in memory — BASICS §10
+//  - a vector<int> of page ids as the LRU order, like the simple LRU cache (problem 13)
+
+// The simplest page cache: one mutex, held for the whole read, INCLUDING the slow disk read.
+// It's correct and short. The cost: while one thread waits for the disk, every other thread
+// waits too, even for pages already in memory. Solution 2 releases the lock during the disk
+// read and makes sure two threads never load the same page at once.
+
+int diskReads = 0;                  // only changed while the cache's lock is held
+
+string readFromDisk(int pageId) {   // the slow "disk"
+    this_thread::sleep_for(chrono::milliseconds(1));
+    diskReads++;
+    return "page-" + to_string(pageId);
+}
+
+class PageCache {
+    mutex m;
+    int capacity;
+    map<int, string> inMemory;      // pageId -> data, for the pages currently cached
+    vector<int> lru;                // cached page ids; lru[0] = most recently used
+
+    void moveToFront(int pageId) {  // call only while holding the lock
+        for (int i = 0; i < (int)lru.size(); i++) {
+            if (lru[i] == pageId) {
+                lru.erase(lru.begin() + i);
+                break;
+            }
+        }
+        lru.insert(lru.begin(), pageId);
+    }
+
+public:
+    int hits = 0, misses = 0;       // only changed while holding the lock
+
+    PageCache(int capacity) {
+        this->capacity = capacity;
+    }
+
+    string read(int pageId) {
+        lock_guard<mutex> lock(m);
+        if (inMemory.count(pageId)) {               // hit
+            hits++;
+            moveToFront(pageId);
+            return inMemory[pageId];
+        }
+        misses++;                                   // miss: load it from disk
+        string data = readFromDisk(pageId);
+        if ((int)inMemory.size() == capacity) {     // memory full: evict the least recently used
+            int victim = lru.back();
+            lru.pop_back();
+            inMemory.erase(victim);
+        }
+        inMemory[pageId] = data;
+        lru.insert(lru.begin(), pageId);
+        return data;
+    }
+};
+
+// ---------- test ----------
+PageCache cache(8);
+
+void cpu(int seed) {
+    for (int i = 0; i < 300; i++) {
+        int page;
+        if (i % 3 == 0) page = (seed * 13 + i) % 40;    // a third of reads: any of 40 pages
+        else page = (seed + i) % 6;                     // the rest: one of 6 "hot" pages
+        assert(cache.read(page) == "page-" + to_string(page));
+    }
+}
+
+int main() {
+    vector<thread> cpus;
+    for (int i = 0; i < 8; i++) cpus.push_back(thread(cpu, i + 1));
+    for (int i = 0; i < 8; i++) cpus[i].join();
+    assert(cache.hits + cache.misses == 8 * 300);
+    assert(diskReads == cache.misses);              // every miss read the disk exactly once
+    cout << "Hits: " << cache.hits << ", misses: " << cache.misses << "\nSolution 1 OK\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - an LRU list + map of list positions, same idea as the LRU cache (problem 13) — BASICS §10
@@ -39,8 +133,6 @@ using namespace std;
 //  - `while (true) { ... continue; }`: after waking up, start the checks again from the top,
 //    because anything may have changed while we slept
 //  - asserting the cache never exceeds its capacity, and the disk never loads one page twice at once
-
-namespace advanced { void run(); }
 
 // The slow "physical memory" / disk. Many threads may call it at once (for different pages).
 class Disk {
@@ -155,7 +247,7 @@ void cpu(int seed) {
     }
 }
 
-int main() {
+void run() {
     disk = new Disk(NUM_PAGES, 1);
     cache = new PageCache(8, *disk);
     vector<thread> cpus;
@@ -163,15 +255,15 @@ int main() {
     for (int i = 0; i < 8; i++) cpus[i].join();
     assert(cache->hits + cache->misses == 8 * 300);
     assert(disk->reads == cache->misses);             // every miss read the disk exactly once
-    cout << "Hits: " << cache->hits << ", misses (page faults): " << cache->misses << "\nSolution 1 OK\n";
+    cout << "Hits: " << cache->hits << ", misses (page faults): " << cache->misses << "\nSolution 2 OK\n";
     delete cache;
     delete disk;
-    advanced::run();
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -182,6 +274,8 @@ int main() {
 //  - enum class for the three states
 
 namespace advanced {
+using fuller::Disk;            // the same Disk and page count as in Solution 2
+using fuller::NUM_PAGES;
 
 class WriteBackCache {
 public:
@@ -291,7 +385,7 @@ void run() {
                            : "v" + std::to_string(lastWritten[p]) + "-" + std::to_string(p);
         assert(d.peek(p) == expect);                      // every write reached the disk, none lost
     }
-    std::cout << "Disk reads " << d.reads << ", write-backs " << d.writes << "; every write persisted\nSolution 2 OK\n";
+    std::cout << "Disk reads " << d.reads << ", write-backs " << d.writes << "; every write persisted\nSolution 3 OK\n";
 }
 }  // namespace advanced
 
@@ -299,7 +393,7 @@ void run() {
 //  - Eviction policy: LRU here. CLOCK (second-chance) approximates LRU with one bit per frame and no
 //    list reordering on every hit, which is what real OS kernels use.
 //  - Contention: one mutex for the whole cache. Shard by pageId (problem 21) to scale.
-//  - Pinning: Solution 2 copies the data out. A real buffer pool hands out a pointer and keeps a pin
+//  - Pinning: Solution 3 copies the data out. A real buffer pool hands out a pointer and keeps a pin
 //    count; pinned pages can't be evicted until unpinned (RAII handle that unpins in its destructor).
 //  - Prefetching: on a miss for page p, also start loading p+1 (sequential access is common).
 //  - Thrashing: if the working set is bigger than memory, hit rate collapses; measure it (hits/misses).

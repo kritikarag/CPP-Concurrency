@@ -22,16 +22,73 @@
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - splitting work into numbered chunks, handed out one at a time under a mutex
+
+// The simplest version of the idea: the "files" are just strings in memory, so you can see the
+// concurrency without any file system calls. Workers repeatedly take the next chunk number and
+// copy that slice. Solution 2 does the same with real files, checksums and retries.
+const int CHUNK_SIZE = 1000;
+
+string source;                      // the "file" to copy
+string target;                      // made the same size up front, so it's never resized
+int totalChunks;
+int nextChunk = 0;                  // next chunk number to hand out
+mutex m;                            // protects nextChunk
+
+int takeChunk() {                   // returns 0, 1, 2, ... and then -1 when none are left
+    lock_guard<mutex> lock(m);
+    if (nextChunk == totalChunks) return -1;
+    int chunk = nextChunk;
+    nextChunk++;
+    return chunk;
+}
+
+void copyWorker() {
+    while (true) {
+        int chunk = takeChunk();
+        if (chunk == -1) return;
+        int start = chunk * CHUNK_SIZE;
+        int end = min(start + CHUNK_SIZE, (int)source.size());
+        // No lock needed here: every worker writes a DIFFERENT part of target,
+        // and target's size never changes while the workers run.
+        for (int i = start; i < end; i++) target[i] = source[i];
+    }
+}
+
+int main() {
+    for (int i = 0; i < 250777; i++) source += (char)('a' + i % 26);
+    target = string(source.size(), ' ');
+    totalChunks = (source.size() + CHUNK_SIZE - 1) / CHUNK_SIZE;     // round up
+
+    vector<thread> workers;
+    for (int i = 0; i < 4; i++) workers.push_back(thread(copyWorker));
+    for (int i = 0; i < 4; i++) workers[i].join();
+
+    assert(target == source);
+    cout << "Copied " << totalChunks << " chunks with 4 threads\nSolution 1 OK\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - open / pread / pwrite / lseek / ftruncate (Linux system calls) — BASICS §12
 //  - a checksum to verify each chunk after writing
 //  - ifstream / ofstream in the test — BASICS §12
-
-namespace advanced { void run(); }
 
 // Simple version: split the file into chunks, workers grab chunk numbers one by one, copy
 // the chunk, read it back, and check it matches. A failed check is retried.
@@ -120,7 +177,7 @@ bool filesEqual(string a, string b) {
     return first == second;
 }
 
-int main() {
+void run() {
     string src = "/tmp/simple_copy_src.bin", dst = "/tmp/simple_copy_dst.bin";
     {
         ofstream out(src, ios::binary);
@@ -129,13 +186,13 @@ int main() {
     FileCopier copier;
     assert(copier.copyFile(src, dst, 4));
     assert(filesEqual(src, dst));
-    cout << "Copied " << copier.chunksCopied << " chunks with 4 threads\nSolution 1 OK\n";
-    advanced::run();
+    cout << "Copied " << copier.chunksCopied << " chunks with 4 threads\nSolution 2 OK\n";
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -227,7 +284,7 @@ void run() {
     // Resume: pretend a previous run finished chunks 0..39, then run again.
     { std::ofstream m(dst + ".manifest"); for (int i = 0; i < 40; ++i) m << i << '\n'; }
     { ParallelCopier c(src, dst); assert(c.copy(4)); assert(sameContents(src, dst));
-      std::cout << "Resumed run: skipped " << c.skipped << ", copied " << c.copied << "\nSolution 2 OK\n"; }
+      std::cout << "Resumed run: skipped " << c.skipped << ", copied " << c.copied << "\nSolution 3 OK\n"; }
 }
 // Discussion points: chunk size vs. throughput; disk is often the bottleneck, so more threads
 // stop helping (measure!); verify against a whole-file hash at the end; write to dst.tmp and

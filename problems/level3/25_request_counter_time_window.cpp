@@ -8,8 +8,8 @@
 //  - Build synchronization yourself from basic primitives. No built-in concurrent collections and
 //    no ready-made read/write locks. Only std::mutex and std::condition_variable are used here.
 //  - Reason out loud about which shared state you touch and why it holds up, ESPECIALLY at startup
-//    and shutdown. Solution 2 has a background cleanup thread whose shutdown is the tricky part.
-//  - Don't overcomplicate: Solution 1 is one class and one mutex, and is a complete answer.
+//    and shutdown. Solution 3 has a background cleanup thread whose shutdown is the tricky part.
+//  - Don't overcomplicate: Solutions 1 and 2 are one class and one mutex each, and are complete answers.
 //
 // KEY LEARNING POINTS
 //  - Sliding window: keep each group's request timestamps oldest-first and throw away the ones
@@ -21,7 +21,7 @@
 //    instead of sleeping and hoping.
 //  - Grouping by "other attributes" is just: for each attribute, a separate map from value to its
 //    timestamps. Adding an attribute should not mean rewriting the class.
-//  - Memory: storing one timestamp per request is exact but grows with traffic. Solution 2 stores a
+//  - Memory: storing one timestamp per request is exact but grows with traffic. Solution 3 stores a
 //    fixed number of per-time-slice counters per group instead, trading exactness for bounded memory.
 #include <iostream>
 #include <thread>
@@ -35,20 +35,92 @@
 #include <deque>
 #include <unordered_map>
 #include <cassert>
+#include <map>
 using namespace std;
 
 // =====================================================================================
-// SOLUTION 1 — beginner-friendly. Read this first.
-// Plain class, while(...) cv.wait(lock), simple names. This is what to write in an interview.
+// SOLUTION 1 — the simplest version. Read this first.
+// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
 // =====================================================================================
+
+namespace fuller { void run(); }
+namespace advanced { void run(); }
+
+// NEW IN THIS FILE (explained in BASICS.md):
+//  - map<string, deque<int>>: each IP's request times, oldest first — BASICS §10
+//  - deque: push_back new times, pop_front expired ones — BASICS §10
+
+// The simplest version: count requests per IP over the last `windowMs` milliseconds.
+// The caller passes the current time in, which keeps the code short and the test exact.
+// Solution 2 reads a real clock, groups by any attribute (IP, browser, ...), and frees idle IPs.
+class RequestCounter {
+    mutex m;
+    int windowMs;
+    map<string, deque<int>> times;          // ip -> times of its requests, oldest first
+
+public:
+    RequestCounter(int windowMs) {
+        this->windowMs = windowMs;
+    }
+
+    void record(string ip, int now) {
+        lock_guard<mutex> lock(m);
+        times[ip].push_back(now);
+    }
+
+    int count(string ip, int now) {
+        lock_guard<mutex> lock(m);
+        deque<int>& t = times[ip];
+        while (!t.empty() && t.front() <= now - windowMs) t.pop_front();   // drop expired ones
+        return t.size();
+    }
+};
+// Grouping by browser too? The simplest answer: a second RequestCounter keyed by browser,
+// and record() into both.
+
+// ---------- test ----------
+RequestCounter shared(1000);
+
+void sendRequests(int id) {
+    string ip = "10.0.0." + to_string(id % 4);      // threads 0 and 4 share an IP, and so on
+    for (int i = 0; i < 2000; i++) shared.record(ip, 5000);
+}
+
+int main() {
+    // 1. The window logic (window = 1000 ms).
+    RequestCounter counter(1000);
+    counter.record("1.1.1.1", 0);
+    counter.record("1.1.1.1", 0);
+    counter.record("2.2.2.2", 0);
+    counter.record("1.1.1.1", 500);
+    assert(counter.count("1.1.1.1", 500) == 3);
+    assert(counter.count("1.1.1.1", 1001) == 1);    // the two at time 0 have expired
+    assert(counter.count("2.2.2.2", 1001) == 0);
+    assert(counter.count("9.9.9.9", 1001) == 0);    // never seen
+    cout << "Window logic correct\n";
+
+    // 2. Many threads recording at once.
+    vector<thread> threads;
+    for (int i = 0; i < 8; i++) threads.push_back(thread(sendRequests, i));
+    for (int i = 0; i < 8; i++) threads[i].join();
+    for (int k = 0; k < 4; k++) assert(shared.count("10.0.0." + to_string(k), 5000) == 4000);
+    cout << "Solution 1 OK\n";
+    fuller::run();
+    advanced::run();
+}
+
+// =====================================================================================
+// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace fuller {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - deque<long long> as a sliding window: push_back new times, pop_front expired ones — BASICS §10
 //  - function<long long()> to pass in a clock, so tests can control time — BASICS §7
-//  - one mutex guarding everything: correct and simple; Solution 2 shows how to scale it
+//  - one mutex guarding everything: correct and simple; Solution 3 shows how to scale it
 //  - erasing a group once it's empty, so idle IPs don't use memory forever
-
-namespace advanced { void run(); }
 
 struct Request {
     string ip;
@@ -124,7 +196,7 @@ void readCounts() {                                   // a reader running at the
     for (int i = 0; i < 2000; i++) shared->count("ip", "10.0.0.1");
 }
 
-int main() {
+void run() {
     // 1. Window logic with a controlled clock (window = 1000 ms).
     RequestCounter counter(1000, {"ip", "browser"}, fakeClock);
     fakeNow = 0;
@@ -154,13 +226,13 @@ int main() {
     for (int k = 0; k < 4; k++) assert(shared->count("ip", "10.0.0." + to_string(k)) == 4000);
     assert(shared->count("browser", "Chrome") == 8000 && shared->count("browser", "Firefox") == 8000);
     delete shared;
-    cout << "Solution 1 OK\n";
-    advanced::run();
+    cout << "Solution 2 OK\n";
 }
+}  // namespace fuller
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -173,6 +245,9 @@ int main() {
 //    wait_for, so the destructor never waits for a full cleanup interval — BASICS §5, §9
 
 namespace advanced {
+using fuller::Request;            // the same Request, fake clock as in Solution 2
+using fuller::fakeClock;
+using fuller::fakeNow;
 
 class RequestCounter {
 public:
@@ -280,7 +355,7 @@ void run() {
         {"subnet",  [](const Request& r) { return r.ip.substr(0, r.ip.rfind('.')); }},   // a new attribute: one line
     };
 
-    {   // Same window checks as Solution 1: 1000 ms window in 10 slices of 100 ms.
+    {   // Same window checks as Solution 2: 1000 ms window in 10 slices of 100 ms.
         RequestCounter c(1000, 10, 8, attrs, fakeClock, std::chrono::milliseconds(10));
         fakeNow = 0;
         c.record({"1.1.1.1", "Chrome"}); c.record({"1.1.1.1", "Chrome"}); c.record({"2.2.2.2", "Firefox"});
@@ -320,12 +395,12 @@ void run() {
     { RequestCounter c(1000, 10, 4, attrs, fakeClock, std::chrono::hours(1)); }   // 1-hour interval...
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     assert(ms < 1000);                                     // ...yet shutdown is immediate
-    std::cout << "Shutdown with a 1-hour cleanup interval took " << ms << " ms\nSolution 2 OK\n";
+    std::cout << "Shutdown with a 1-hour cleanup interval took " << ms << " ms\nSolution 3 OK\n";
 }
 }  // namespace advanced
 
 // Interview follow-ups to raise yourself:
-//  - Exact vs approximate: Solution 1 is exact but memory grows with traffic; Solution 2 is exact
+//  - Exact vs approximate: Solution 2 is exact but memory grows with traffic; Solution 3 is exact
 //    to one slice (here 100 ms) with fixed memory per group. Ask the interviewer which matters.
 //  - Consistency across shards: a "total across all IPs" query would lock shards one at a time,
 //    so it's not an instant snapshot. Lock all shards in index order if you need one.

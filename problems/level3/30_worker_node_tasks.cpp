@@ -40,7 +40,6 @@ using namespace std;
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - vector<deque<Task>>: one queue per node — BASICS §10
 //  - runTask returns the task to the caller, who runs it AFTER the lock is released — BASICS §8 rules
-//  - stringstream to build the printTasks() output
 //  - one mutex for everything: simplest correct answer
 
 namespace advanced { void run(); }
@@ -55,8 +54,20 @@ class TaskManager {
     vector<deque<Task>> queues;    // queues[node] = tasks waiting on that node
     vector<int> load;              // load[node] = total cost waiting on that node
 
-    int busiest() { return max_element(load.begin(), load.end()) - load.begin(); }
-    int idlest()  { return min_element(load.begin(), load.end()) - load.begin(); }
+    int busiest() {                // node with the most work waiting
+        int best = 0;
+        for (int n = 1; n < (int)load.size(); n++) {
+            if (load[n] > load[best]) best = n;
+        }
+        return best;
+    }
+    int idlest() {                 // node with the least work waiting
+        int best = 0;
+        for (int n = 1; n < (int)load.size(); n++) {
+            if (load[n] < load[best]) best = n;
+        }
+        return best;
+    }
 
 public:
     TaskManager(int numNodes) : queues(numNodes), load(numNodes, 0) {}
@@ -98,13 +109,15 @@ public:
 
     string printTasks() {
         lock_guard<mutex> lock(m);
-        stringstream out;
+        string out;
         for (int n = 0; n < (int)queues.size(); n++) {
-            out << "node " << n << " (load " << load[n] << "):";
-            for (Task& t : queues[n]) out << " " << t.id << "/" << t.cost;
-            out << "\n";
+            out += "node " + to_string(n) + " (load " + to_string(load[n]) + "):";
+            for (int i = 0; i < (int)queues[n].size(); i++) {
+                out += " " + to_string(queues[n][i].id) + "/" + to_string(queues[n][i].cost);
+            }
+            out += "\n";
         }
-        return out.str();
+        return out;
     }
 
     int loadOf(int node) { lock_guard<mutex> lock(m); return load[node]; }
