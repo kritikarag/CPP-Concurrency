@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 #include <cassert>
+#include <chrono>
+#include <functional>
 using namespace std;
 
 // =====================================================================================
@@ -28,6 +30,7 @@ using namespace std;
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - nothing new: a mutex, one CV and an int `turn` — BASICS §2–5
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class ABCPrinter {
@@ -75,12 +78,93 @@ int main() {
     assert(printer->getOutput() == expected);
     delete printer;
     cout << "Solution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (lambdas, a CV per thread),
-// generalised to K threads and any letters. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Any number of threads and any letters, e.g. 5 threads printing ABCDE."
+// Why they ask: 3 is a special case; the turn just wraps around K instead of 3.
+// What we propose: the letters come in as a string; thread k prints letters[k];
+//   turn = (turn + 1) % K.
+//
+// FOLLOW-UP 2: "Stop after exactly M letters, even if M isn't a multiple of K (e.g. ABCAB)."
+// Why they ask: Solution 1 gives every thread a fixed loop count. With M = 5 and K = 3, A and
+//   B print twice but C only once — fixed counts don't work, and the leftover threads hang.
+// What we propose: count the letters printed in shared state. Each thread waits for "my turn
+//   OR finished"; whoever prints letter M wakes everyone so they all exit.
+//
+// FOLLOW-UP 3: "Wake only the next thread."
+// What we propose: one CV per thread; after printing, notify cvs[nextTurn] only.
+// ---------------------------------------------------------------------------------------
+class LetterPrinter {
+    string letters;
+    int totalLetters;               // stop after this many
+    int printedCount;
+    int turn;
+    mutex m;
+    vector<condition_variable> cvs;
+
+public:
+    string output;
+
+    LetterPrinter(string letters, int totalLetters) : cvs(letters.size()) {
+        this->letters = letters;
+        this->totalLetters = totalLetters;
+        printedCount = 0;
+        turn = 0;
+    }
+
+    void runThread(int k) {
+        int K = letters.size();
+        while (true) {
+            unique_lock<mutex> lock(m);
+            while (turn != k && printedCount < totalLetters) cvs[k].wait(lock);
+            if (printedCount == totalLetters) return;     // follow-up 2: finished
+            output += letters[k];
+            printedCount++;
+            turn = (turn + 1) % K;
+            if (printedCount == totalLetters) {
+                for (int i = 0; i < K; i++) cvs[i].notify_one();   // wake all so they exit
+            } else {
+                cvs[turn].notify_one();                    // follow-up 3: only the next one
+            }
+        }
+    }
+};
+
+LetterPrinter* lp;
+void runLetter(int k) { lp->runThread(k); }
+
+void test(string letters, int total, string expected) {
+    lp = new LetterPrinter(letters, total);
+    vector<thread> threads;
+    for (int k = (int)letters.size() - 1; k >= 0; k--) threads.push_back(thread(runLetter, k));
+    for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
+    assert(lp->output == expected);
+    delete lp;
+}
+
+void run() {
+    test("ABC", 5, "ABCAB");
+    test("ABCDE", 12, "ABCDEABCDEAB");
+    test("XY", 1, "X");
+    cout << "Solution 2 OK: any letters, any total, every thread exits\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (lambdas, a CV per thread),
+// generalised to K threads and any letters. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -122,7 +206,7 @@ void run() {
         for (int i = 0; i < 500; ++i) expected += letters;
         assert(p.output() == expected);
     }
-    std::cout << "Solution 2 OK: K threads in strict round-robin, one CV per thread\n";
+    std::cout << "Solution 3 OK: K threads in strict round-robin, one CV per thread\n";
 }
 // Discuss: notify_one is safe here only because each thread has its OWN CV, so the one thread
 // woken is always the right one. With a single shared CV you must use notify_all.

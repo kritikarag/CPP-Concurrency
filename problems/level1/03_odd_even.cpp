@@ -11,6 +11,9 @@
 #include <condition_variable>
 #include <vector>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <functional>
 using namespace std;
 
 // =====================================================================================
@@ -21,6 +24,7 @@ using namespace std;
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - the exit check inside the loop: when `current > limit` the thread must return, and must also notify, or the other thread sleeps forever
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class OddEven {
@@ -79,12 +83,90 @@ int main() {
     for (int x : oe->printed) cout << x << " ";
     cout << "\nSolution 1 OK\n";
     delete oe;
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Now use N threads: thread k prints the numbers k+1, k+1+N, k+1+2N, ..."
+// Why they ask: odd/even is the N = 2 case. They want the general rule, not two copies.
+// What we propose: number x belongs to thread (x - 1) % N. Each thread waits until the current
+//   number belongs to it. Same loop as Solution 1, with `% N` instead of `% 2`.
+//
+// FOLLOW-UP 2: "With N threads, notify_all wakes everyone. Can you avoid that?"
+// Why they ask: with 8 threads, each number wakes 7 threads that just go back to sleep.
+// What we propose: one CV per thread. After printing x, wake only the owner of x + 1:
+//   cvs[(x) % N].notify_one(). Safe because only that thread waits on that CV.
+//
+// FOLLOW-UP 3: "How do all N threads finish? Who wakes them at the end?"
+// Why they ask: the classic bug is threads still asleep after the last number (a hang).
+// What we propose: every wait also stops when current > limit, and the thread that prints the
+//   LAST number notifies ALL CVs, so every thread wakes, sees the end, and returns.
+// ---------------------------------------------------------------------------------------
+class RoundRobinCounter {
+    int numThreads;
+    int current;
+    int limit;
+    mutex m;
+    vector<condition_variable> cvs;             // cvs[k]: where thread k sleeps
+
+public:
+    vector<int> printed;
+    vector<int> printedBy;                      // which thread printed each number (for the test)
+
+    RoundRobinCounter(int numThreads, int limit) : cvs(numThreads) {
+        this->numThreads = numThreads;
+        this->limit = limit;
+        current = 1;
+    }
+
+    void runThread(int k) {
+        while (true) {
+            unique_lock<mutex> lock(m);
+            while (current <= limit && (current - 1) % numThreads != k) cvs[k].wait(lock);
+            if (current > limit) return;        // finished (follow-up 3)
+            printed.push_back(current);
+            printedBy.push_back(k);
+            current++;
+            if (current > limit) {
+                for (int i = 0; i < numThreads; i++) cvs[i].notify_one();   // wake everyone to exit
+            } else {
+                cvs[(current - 1) % numThreads].notify_one();               // wake only the next owner
+            }
+        }
+    }
+};
+
+RoundRobinCounter* rr;
+void runOne(int k) { rr->runThread(k); }
+
+void run() {
+    rr = new RoundRobinCounter(4, 50);
+    vector<thread> threads;
+    for (int k = 3; k >= 0; k--) threads.push_back(thread(runOne, k));
+    for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
+    assert((int)rr->printed.size() == 50);
+    for (int i = 0; i < 50; i++) {
+        assert(rr->printed[i] == i + 1);
+        assert(rr->printedBy[i] == i % 4);      // thread k printed every 4th number
+    }
+    delete rr;
+    cout << "Solution 2 OK: 4 threads printed 1..50 in turn, each waking only the next\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -109,7 +191,7 @@ void run() {
     odd.join(); even.join();
     for (int i = 0; i < N; ++i) assert(out[i] == i + 1);
     for (int x : out) std::cout << x << ' ';
-    std::cout << "\nSolution 2 OK\n";
+    std::cout << "\nSolution 3 OK\n";
 }
 // Generalise: K threads printing 1..N round-robin (thread i prints numbers with n % K == i).
 }  // namespace advanced

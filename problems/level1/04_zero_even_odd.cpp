@@ -15,6 +15,8 @@
 #include <functional>
 #include <string>
 #include <cassert>
+#include <vector>
+#include <chrono>
 using namespace std;
 
 // =====================================================================================
@@ -26,6 +28,7 @@ using namespace std;
 //  - function<void(int)>: a function that takes an int — BASICS §7
 //  - a `turn` variable with three values acting as a tiny state machine
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class ZeroEvenOdd {
@@ -91,12 +94,129 @@ int main() {
     assert(output == "0102030405");
     cout << output << "\nSolution 1 OK\n";
     delete z;
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Solution 1 precomputes how many times each thread loops. What if you get that
+//   count wrong, or n changes?"
+// Why they ask: `for (i = 1; i <= n; i += 2)` silently assumes the caller's arithmetic. One
+//   off-by-one and a thread waits forever for a turn that never comes.
+// What we propose: loop until the shared counter passes n. Every thread decides from the
+//   shared state when it's done, so there's nothing to precompute.
+//
+// FOLLOW-UP 2: "Wake only the thread that should go next."
+// Why they ask: notify_all wakes two threads, one of which just goes back to sleep.
+// What we propose: three CVs (zeroCv, oddCv, evenCv). After zero prints, it knows whether the
+//   next number is odd or even and wakes exactly that thread; odd/even always wake zero.
+//
+// FOLLOW-UP 3: "How does everyone exit at the end?"
+// Why they ask: after the last number, zero is asleep waiting for a turn that won't come.
+// What we propose: a `done` flag in every wait condition. Whoever prints the last number sets
+//   it and wakes all three CVs.
+// ---------------------------------------------------------------------------------------
+class ZeroEvenOdd2 {
+    int n;
+    int current;                    // next non-zero number
+    int turn;                       // 0: zero, 1: odd, 2: even
+    bool done;
+    mutex m;
+    condition_variable zeroCv, oddCv, evenCv;
+
+    void finishIfLast() {           // call with the lock held, after printing a non-zero number
+        if (current > n) {
+            done = true;
+            zeroCv.notify_one();
+            oddCv.notify_one();
+            evenCv.notify_one();
+        }
+    }
+
+public:
+    string output;
+
+    ZeroEvenOdd2(int n) {
+        this->n = n;
+        current = 1;
+        turn = 0;
+        done = (n == 0);
+    }
+
+    void zero() {
+        while (true) {
+            unique_lock<mutex> lock(m);
+            while (turn != 0 && !done) zeroCv.wait(lock);
+            if (done) return;
+            output += "0";
+            if (current % 2 == 1) {
+                turn = 1;
+                oddCv.notify_one();
+            } else {
+                turn = 2;
+                evenCv.notify_one();
+            }
+        }
+    }
+
+    void odd() {
+        while (true) {
+            unique_lock<mutex> lock(m);
+            while (turn != 1 && !done) oddCv.wait(lock);
+            if (done) return;
+            output += to_string(current);
+            current++;
+            turn = 0;
+            zeroCv.notify_one();
+            finishIfLast();
+        }
+    }
+
+    void even() {
+        while (true) {
+            unique_lock<mutex> lock(m);
+            while (turn != 2 && !done) evenCv.wait(lock);
+            if (done) return;
+            output += to_string(current);
+            current++;
+            turn = 0;
+            zeroCv.notify_one();
+            finishIfLast();
+        }
+    }
+};
+
+ZeroEvenOdd2* z2;
+void runZero() { z2->zero(); }
+void runOdd()  { z2->odd(); }
+void runEven() { z2->even(); }
+
+void run() {
+    int sizes[3] = {1, 5, 12};
+    string expected[3] = {"01", "0102030405", "010203040506070809010011012"};
+    for (int t = 0; t < 3; t++) {
+        z2 = new ZeroEvenOdd2(sizes[t]);
+        thread a(runEven), b(runOdd), c(runZero);
+        a.join(); b.join(); c.join();
+        assert(z2->output == expected[t]);
+        delete z2;
+    }
+    cout << "Solution 2 OK: n = 1, 5 and 12 all finish cleanly\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -128,6 +248,6 @@ void run() {
     std::thread a([&] { z.zero(out); }), b([&] { z.even(out); }), c([&] { z.odd(out); });
     a.join(); b.join(); c.join();
     assert(out == "0102030405");
-    std::cout << out << "\nSolution 2 OK\n";
+    std::cout << out << "\nSolution 3 OK\n";
 }
 }  // namespace advanced
