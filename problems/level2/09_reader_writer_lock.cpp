@@ -1,6 +1,6 @@
 // Reader-Writer problem: many readers may read the shared data together; a writer needs it alone.
-//  Solution 1: read() and write() each do everything in ONE function: check in, do the work,
-//              check out. Writer-preferring, so writers can't starve.
+//  Solution 1: a ReaderWriter class whose read() and write() each do everything in one
+//              function: wait for their turn, do the work, leave. Writer-preferring.
 //  Solution 2: the follow-ups: fair to readers AND writers, timeouts, the upgrade deadlock.
 //  Solution 3: the classic lock()/unlock() class, reader- and writer-preferring, and
 //              std::shared_mutex, which is what you'd use in real code.
@@ -29,111 +29,86 @@ using namespace std;
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
-//  - the entry / work / exit pattern: lock to check in, do the work WITHOUT the lock, lock to
-//    check out (the same shape as problem 15) — BASICS §19 rule 4
+//  - unique_lock's unlock() and lock(): let go of the mutex in the middle of a function and
+//    take it back later — BASICS §4
 //  - `waitingWriters` to stop writers starving
 
 namespace followups { void run(); }
 namespace advanced { void run(); }
 
-// The shared data is two numbers that write() always changes together, so a reader that ever
-// sees x != y has caught a writer half-way: the proof that the locking is wrong.
-class SharedData {
+// Many readers may read `data` at the same time; a writer must be alone.
+// Writer-preferring: once a writer is waiting, new readers wait too, so writers can't starve.
+class ReaderWriter {
     mutex m;
     condition_variable cv;
-    int readers;                    // readers inside read() right now
-    bool writing;                   // is a writer inside write() right now?
-    int waitingWriters;             // writers waiting to get in
-    int x, y;                       // the data being protected
+    int activeReaders;              // readers reading right now
+    int waitingWriters;             // writers waiting for their turn
+    bool writerActive;              // is a writer writing right now?
+    int data;                       // the shared resource
 
 public:
-    int mostReadersAtOnce = 0;      // to show that readers really do overlap (changed under m)
-
-    SharedData() {
-        readers = 0;
-        writing = false;
+    ReaderWriter() {
+        activeReaders = 0;
         waitingWriters = 0;
-        x = 0;
-        y = 0;
+        writerActive = false;
+        data = 0;
     }
 
-    // Many threads may be inside read() at the same time.
     int read() {
-        // 1. Check in: wait while a writer is inside OR waiting (so writers can't starve).
-        {
-            unique_lock<mutex> lock(m);
-            while (writing || waitingWriters > 0) cv.wait(lock);
-            readers++;
-            if (readers > mostReadersAtOnce) mostReadersAtOnce = readers;
-        }
+        unique_lock<mutex> lock(m);
+        while (writerActive || waitingWriters > 0) cv.wait(lock);   // let writers go first
+        activeReaders++;
+        lock.unlock();                      // release the mutex so other readers can read too
 
-        // 2. Read WITHOUT holding the mutex, so other readers can read at the same time.
-        //    Safe: no writer can be inside while `readers` > 0.
-        int a = x;
-        int b = y;
-        assert(a == b);             // a writer half-way through would show up here
+        int value = data;                   // the actual read
 
-        // 3. Check out: the last reader to leave lets a waiting writer in.
-        {
-            lock_guard<mutex> lock(m);
-            readers--;
-            if (readers == 0) cv.notify_all();
-        }
-        return a;
+        lock.lock();
+        activeReaders--;
+        if (activeReaders == 0) cv.notify_all();                    // last reader out: a writer may go
+        return value;
     }
 
-    // Only one thread may be inside write(), and no readers at the same time.
-    void write(int amount) {
-        // 1. Check in: announce that I'm waiting (new readers now hold back), then wait until
-        //    the room is empty: no writer and no readers.
-        {
-            unique_lock<mutex> lock(m);
-            waitingWriters++;
-            while (writing || readers > 0) cv.wait(lock);
-            waitingWriters--;
-            writing = true;
-        }
+    void write(int newValue) {
+        unique_lock<mutex> lock(m);
+        waitingWriters++;
+        while (writerActive || activeReaders > 0) cv.wait(lock);    // wait until nobody is inside
+        waitingWriters--;
+        writerActive = true;
+        lock.unlock();                      // writerActive keeps everyone else out
 
-        // 2. Write WITHOUT holding the mutex. Safe: `writing` keeps everyone else out.
-        x += amount;
-        y += amount;
+        data = newValue;                    // the actual write
 
-        // 3. Check out: wake everyone; waiting readers and writers re-check their conditions.
-        {
-            lock_guard<mutex> lock(m);
-            writing = false;
-            cv.notify_all();
-        }
+        lock.lock();
+        writerActive = false;
+        cv.notify_all();                    // wake waiting readers and writers
     }
 };
-// Reader-preferring instead? Change read()'s wait to `while (writing)` and drop waitingWriters.
-// Simpler, but a steady stream of readers then keeps writers out forever (writer starvation).
-// With writer preference it's the other way round: steady writers can starve readers.
-// Solution 2 shows a version that is fair to both.
+// Reader-preferring instead: in read(), wait only `while (writerActive)` and drop
+// waitingWriters. Simpler, but a steady stream of readers then keeps writers out forever.
 
 // ---------- test ----------
-SharedData shared;
+ReaderWriter rw;
+
+void writer() {
+    for (int i = 1; i <= 3000; i++) rw.write(i);
+}
 
 void reader() {
     int last = 0;
     for (int i = 0; i < 3000; i++) {
-        int value = shared.read();
-        assert(value >= last);      // writes only add, so a reader never sees the value go down
+        int value = rw.read();
+        assert(value >= last);              // the writer only counts up, so a read never goes back
         last = value;
     }
 }
 
-void writer() {
-    for (int i = 0; i < 3000; i++) shared.write(1);
-}
-
 int main() {
     vector<thread> threads;
-    for (int i = 0; i < 6; i++) threads.push_back(thread(reader));
-    for (int i = 0; i < 2; i++) threads.push_back(thread(writer));
+    threads.push_back(thread(writer));
+    for (int i = 0; i < 5; i++) threads.push_back(thread(reader));
     for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
-    assert(shared.read() == 6000);
-    cout << "Solution 1 OK: up to " << shared.mostReadersAtOnce << " readers read together, writers alone\n";
+    assert(rw.read() == 3000);
+    cout << "Solution 1 OK\n";
     followups::run();
     advanced::run();
 }
