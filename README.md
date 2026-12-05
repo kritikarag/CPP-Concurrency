@@ -43,11 +43,10 @@ Small programs demonstrating one idea each. Notes for each are in [THEORY.md](TH
 
 ## Problems
 
-Every problem file contains **two solutions**:
-- **Solution 1 — beginner-friendly.** A plain class with `while (...) cv.wait(lock)`, simple names, and a test built from ordinary functions. Read and write this one first; it's also the style to use in an interview.
-- **Solution 2 — advanced.** The same ideas with more idiomatic C++ (RAII helpers, lambdas, templates, `std::optional`), plus extra variants and follow-up discussion.
-
-Eight of the bigger problems (13, 17, 20, 22, 23, 25, 27, 36) have **three**: Solution 1 is the simplest version that works (one mutex, plain containers, no follow-ups), Solution 2 is the fuller interview answer that adds the follow-ups, and Solution 3 is the advanced one.
+Every problem file contains **three solutions**, in the order to read them:
+- **Solution 1 — basic.** The simplest version that works: a plain class, one mutex, `while (...) cv.wait(lock)`, simple names, and a test built from ordinary functions. Write this one first in an interview.
+- **Solution 2 — the follow-ups.** Solution 1 extended with the questions an interviewer asks next (timeouts, shutdown, starvation, failures, scaling, N threads instead of 2…), still in the same plain style. Each one starts with a `FOLLOW-UP` comment saying what is asked, why it matters, and what we propose, often with the alternatives.
+- **Solution 3 — advanced.** The same ideas in more idiomatic C++ (RAII helpers, lambdas, templates, `std::optional`, futures), plus extra variants.
 
 Running a file tests every solution in it and prints `Solution 1 OK`, `Solution 2 OK`, and so on.
 

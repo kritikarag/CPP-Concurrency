@@ -29,7 +29,7 @@ using namespace std;
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
-//  - m.lock() / m.unlock() by hand. Normally use lock_guard (BASICS §3); here manual calls make the lock ORDER obvious. A lock_guard version is in Solution 2
+//  - m.lock() / m.unlock() by hand. Normally use lock_guard (BASICS §3); here manual calls make the lock ORDER obvious. A lock_guard version is in Solution 3
 //  - mutex forks[5]: an array of mutexes, one per fork
 //  - thread(philosopher, i) passes i to the function — BASICS §8
 

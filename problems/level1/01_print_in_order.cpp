@@ -5,7 +5,7 @@
 
 // KEY LEARNING POINTS
 //  - The OS starts threads in any order; you enforce order with shared state + waiting.
-//  - `turn` says whose turn it is (called `stage` in Solution 2). Each method waits until stage == its number, works, then
+//  - `turn` says whose turn it is (called `stage` in Solution 3). Each method waits until stage == its number, works, then
 //    advances stage and wakes everyone.
 //  - notify_all, not notify_one: two threads may be waiting, and only one of them is next.
 #include <iostream>

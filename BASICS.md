@@ -2,7 +2,7 @@
 
 > Unfamiliar word? See the [glossary](GLOSSARY.md).
 
-Every solution in this repo is built from the same set of C++ pieces. If a line in a solution looks like magic, the explanation is here. Sections 1–8 are what the beginner solutions (**Solution 1**) need; sections 9–18 are extra tools that appear in the harder problems and in the advanced **Solution 2** code.
+Every solution in this repo is built from the same set of C++ pieces. If a line in a solution looks like magic, the explanation is here. Sections 1–8 are what the basic solutions (**Solution 1**) need; sections 9–18 are extra tools that appear in the harder problems, in the follow-ups (**Solution 2**) and in the advanced **Solution 3** code.
 
 Each solution file starts with a **"New in this file"** note pointing to the sections you need for it.
 
@@ -94,7 +94,7 @@ What `cv.wait(lock)` does, step by step:
 - *Spurious wakeup*: the OS is allowed to wake a thread for no reason.
 - *Stolen wakeup*: another thread may have woken first and used up the item or the turn.
 
-The `while` re-checks the condition every time. `cv.wait(lock, [&]{ return turn == 2; });` is the same loop written as a one-liner; you'll see that form in the Solution 2 code.
+The `while` re-checks the condition every time. `cv.wait(lock, [&]{ return turn == 2; });` is the same loop written as a one-liner; you'll see that form in the Solution 3 code.
 
 **`notify_one` or `notify_all`?**
 - `notify_one` wakes one waiting thread. Use it when any waiter can make progress (e.g. one item was added to a queue, so any consumer can take it).
@@ -135,7 +135,8 @@ int main() {
     t1.join(); t2.join();
     assert(output == "firstsecond");        // crash loudly if the result is wrong
     delete foo;                             // free it
-    advanced::run();                        // then test Solution 2
+    followups::run();                       // then test Solution 2
+    advanced::run();                        // and Solution 3
 }
 ```
 - **Global object + plain function.** `thread` needs something to run. The simplest choice is an ordinary function, and making the shared object global lets that function use it.
@@ -145,7 +146,7 @@ int main() {
 - **`thread(philosopher, i)`.** Extra arguments after the function are passed to it, so this runs `philosopher(i)`.
 - **`this->n = n;`** When a parameter has the same name as a member, `this->n` means "the member", plain `n` means "the parameter".
 - **`using namespace std;`** lets you write `mutex` instead of `std::mutex`. Fine for interviews and practice files.
-- **`namespace advanced { ... }`** Solution 2 lives inside this "name box" so its class names (e.g. a second `Foo`) don't clash with Solution 1's. `advanced::run()` calls its test.
+- **`namespace followups { ... }`** and **`namespace advanced { ... }`** Solutions 2 and 3 live inside these "name boxes" so their class names (e.g. a second `Foo`) don't clash with Solution 1's. `followups::run()` and `advanced::run()` call their tests.
 
 ---
 
@@ -199,7 +200,7 @@ These are the Linux/macOS system calls, from `<fcntl.h>` and `<unistd.h>`:
 - `close(fd)` when done. `ifstream` / `ofstream` are the friendlier C++ file classes, used in the tests to create and compare files.
 
 ## 13. Lambdas and auto
-A **lambda** is a small unnamed function written inline. You'll see them everywhere in Solution 2:
+A **lambda** is a small unnamed function written inline. You'll see them everywhere in Solution 3:
 ```cpp
 auto add = [](int a, int b) { return a + b; };    // a function stored in a variable
 add(2, 3);                                         // 5

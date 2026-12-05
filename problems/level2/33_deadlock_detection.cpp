@@ -16,7 +16,7 @@
 //  - Detection vs prevention: lock ordering (concepts/06, problem 10) PREVENTS deadlock by
 //    making cycles impossible. Detection lets cycles start, spots them, and breaks them by
 //    choosing a victim. Databases do detection; most application code does prevention.
-//  - Solution 2 detects POTENTIAL deadlocks that didn't happen this run: it records the order
+//  - Solution 3 detects POTENTIAL deadlocks that didn't happen this run: it records the order
 //    in which locks are taken and warns if two orders conflict. Linux's lockdep and
 //    ThreadSanitizer's "lock-order-inversion" warning do exactly this.
 #include <iostream>

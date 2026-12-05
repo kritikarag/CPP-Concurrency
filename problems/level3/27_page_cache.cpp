@@ -12,7 +12,7 @@
 //  - A page that's still loading must not be evicted (someone is about to use it). Only fully loaded
 //    pages go into the LRU list, so they're the only eviction candidates.
 //  - If every frame is mid-load and memory is full, a new miss has nothing to evict: it waits.
-//  - Solution 2 adds writes: modified ("dirty") pages must be written back to disk before their frame
+//  - Solution 3 adds writes: modified ("dirty") pages must be written back to disk before their frame
 //    is reused, and no one may re-read that page from disk until the write-back has finished.
 #include <iostream>
 #include <thread>
