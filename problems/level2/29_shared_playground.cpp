@@ -27,6 +27,11 @@
 #include <map>
 #include <algorithm>
 #include <cassert>
+#include <string>
+#include <functional>
+#include <set>
+#include <random>
+#include <stdexcept>
 using namespace std;
 
 // =====================================================================================
@@ -39,6 +44,7 @@ using namespace std;
 //  - a "starvation test": one team floods the playground while another team waits; if the code
 //    could starve, the test would hang instead of finishing
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class Playground {
@@ -103,12 +109,202 @@ int main() {
     for (int i = 0; i < 12; i++) flood[i].join();
     delete field;
     cout << "Solution 1 OK: teams 1 and 2 got their turns while team 0 flooded the playground\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Tickets are fair but slow: a player can't join teammates inside if an opponent
+//   is ahead in line. Keep it fair but let teammates share the playground."
+// Why they ask: Solution 1 is strictly first-come-first-served, so the playground often runs
+//   with one or two players while 10 could play.
+// What we propose: TURNS. The team inside keeps admitting its players (up to 10), but once
+//   another team is waiting, at most `maxBypass` more players of the current team may enter.
+//   Then the playground drains and the next team's turn begins.
+//
+// FOLLOW-UP 2: "With 3 or more teams, can one waiting team still be starved by the others?"
+// Why they ask: if the next turn simply goes to whoever wakes first, teams 1 and 2 could keep
+//   swapping turns while team 3 never wins the race.
+// What we propose: a queue of waiting teams in the order they started waiting. When a turn
+//   ends, the team at the FRONT of that queue gets the next turn. Every team waits at most
+//   one turn per team ahead of it.
+//
+// FOLLOW-UP 3: "Let a player give up after waiting too long."
+// What we propose: enterFor(team, ms). Without tickets this is simple: on timeout, decrease
+//   your team's waiting count (and drop the team from the queue if nobody of it waits), then
+//   notify, since that may let the next team in.
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class TurnPlayground {
+    int capacity;
+    int maxBypass;
+    int inside;
+    int turnTeam;                   // team whose turn it is (-1 = nobody yet)
+    int admittedThisTurn;
+    vector<int> waiting;            // waiting[t]: players of team t waiting
+    deque<int> teamQueue;           // teams waiting for a turn, oldest first (follow-up 2)
+    mutex m;
+    condition_variable cv;
+
+    bool anotherTeamWaiting(int team) {
+        for (int t = 0; t < (int)waiting.size(); t++) {
+            if (t != team && waiting[t] > 0) return true;
+        }
+        return false;
+    }
+
+    bool canEnter(int team) {       // call with the lock held
+        if (inside == capacity) return false;
+        if (team == turnTeam) {
+            // My team's turn: keep going unless we've had our share while others wait.
+            return !(anotherTeamWaiting(team) && admittedThisTurn >= maxBypass);
+        }
+        // Not my team's turn: I can only start a new turn when the playground is empty,
+        // the current turn is over (used up, or nobody of that team is waiting),
+        // and my team is first in the queue.
+        if (inside > 0) return false;
+        bool turnOver = turnTeam == -1 || waiting[turnTeam] == 0 || admittedThisTurn >= maxBypass;
+        return turnOver && !teamQueue.empty() && teamQueue.front() == team;
+    }
+
+    void removeFromQueue(int team) {
+        for (int i = 0; i < (int)teamQueue.size(); i++) {
+            if (teamQueue[i] == team) {
+                teamQueue.erase(teamQueue.begin() + i);
+                return;
+            }
+        }
+    }
+
+    void startWaiting(int team) {
+        waiting[team]++;
+        bool queued = false;
+        for (int i = 0; i < (int)teamQueue.size(); i++) if (teamQueue[i] == team) queued = true;
+        if (!queued && team != turnTeam) teamQueue.push_back(team);
+    }
+
+    void admit(int team) {
+        if (team != turnTeam) {                 // a new turn begins
+            removeFromQueue(team);
+            if (turnTeam != -1 && waiting[turnTeam] > 0) teamQueue.push_back(turnTeam);   // old team re-queues
+            turnTeam = team;
+            admittedThisTurn = 0;
+        }
+        admittedThisTurn++;
+        waiting[team]--;
+        inside++;
+    }
+
+public:
+    TurnPlayground(int capacity, int maxBypass, int teams) : waiting(teams, 0) {
+        this->capacity = capacity;
+        this->maxBypass = maxBypass;
+        inside = 0;
+        turnTeam = -1;
+        admittedThisTurn = 0;
+    }
+
+    void enter(int team) {
+        unique_lock<mutex> lock(m);
+        startWaiting(team);
+        while (!canEnter(team)) cv.wait(lock);
+        admit(team);
+    }
+
+    bool enterFor(int team, int timeoutMs) {    // follow-up 3
+        unique_lock<mutex> lock(m);
+        startWaiting(team);
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (!canEnter(team)) {
+            if (cv.wait_until(lock, deadline) == cv_status::timeout && !canEnter(team)) {
+                waiting[team]--;
+                if (waiting[team] == 0) removeFromQueue(team);
+                cv.notify_all();
+                return false;
+            }
+        }
+        admit(team);
+        return true;
+    }
+
+    void leave() {
+        lock_guard<mutex> lock(m);
+        inside--;
+        cv.notify_all();
+    }
+};
+
+TurnPlayground* pg;
+mutex checkMutex;
+vector<int> onField(4, 0);
+
+void play(int team) {
+    {
+        lock_guard<mutex> lock(checkMutex);
+        onField[team]++;
+        int total = 0;
+        for (int t = 0; t < 4; t++) {
+            total += onField[t];
+            if (t != team) assert(onField[t] == 0);   // never two teams at once
+        }
+        assert(total <= 10);
+    }
+    this_thread::sleep_for(chrono::microseconds(200));
+    lock_guard<mutex> lock(checkMutex);
+    onField[team]--;
+}
+
+atomic<bool> visitorsDone(false);
+void flooder() {                                // team 0 keeps playing until the others are done
+    while (!visitorsDone) {
+        pg->enter(0);
+        play(0);
+        pg->leave();
+    }
+}
+void visitor(int team) {
+    for (int i = 0; i < 15; i++) {
+        pg->enter(team);
+        play(team);
+        pg->leave();
+    }
+}
+
+void run() {
+    pg = new TurnPlayground(10, 6, 4);
+    vector<thread> flood, visitors;
+    for (int i = 0; i < 12; i++) flood.push_back(thread(flooder));
+    for (int team = 1; team <= 3; team++) {
+        for (int i = 0; i < 3; i++) visitors.push_back(thread(visitor, team));
+    }
+    for (int i = 0; i < (int)visitors.size(); i++) visitors[i].join();   // hangs if a team starves
+    visitorsDone = true;
+    for (int i = 0; i < (int)flood.size(); i++) flood[i].join();
+
+    pg->enter(1);                               // team 1 is inside...
+    bool gotIn = pg->enterFor(2, 30);           // ...so team 2 gives up after 30 ms
+    assert(!gotIn);
+    pg->leave();
+    pg->enter(2);                               // and team 2 can still get a turn afterwards
+    pg->leave();
+    delete pg;
+    cout << "Solution 2 OK: 4 teams, turns in queue order, teammates share, timeouts leave cleanly\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -178,7 +374,7 @@ void run() {
     for (auto& v : visitors) v.join();
     done = true;
     for (auto& f : flood) f.join();
-    std::printf("Solution 2 OK: no starvation; average %.1f players already inside when someone entered\n",
+    std::printf("Solution 3 OK: no starvation; average %.1f players already inside when someone entered\n",
                 (double)p.fullnessSum / p.admitted);
 }
 }  // namespace advanced

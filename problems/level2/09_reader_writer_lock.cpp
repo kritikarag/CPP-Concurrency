@@ -11,6 +11,15 @@
 #include <atomic>
 #include <vector>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <set>
+#include <deque>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -22,6 +31,7 @@ using namespace std;
 //  - a reader count + a writing flag; `waitingWriters` to stop writer starvation
 //  - atomic counters in the test to prove no reader overlaps a writer — BASICS §6
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // 1a. Reader-preferring: simplest. Readers never wait for WAITING writers, so writers can starve.
@@ -153,12 +163,172 @@ int main() {
     for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
     assert(sharedValue == 12000);
     cout << "Solution 1 OK: reader-preferring and writer-preferring\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Writer preference fixes writer starvation. Now can READERS starve?"
+// Why they ask: yes — with writer preference, a steady stream of writers keeps every reader
+//   waiting. Each fix for one side starves the other.
+// What we propose: serve arrivals in order (fair), but let readers that are next in line go in
+//   TOGETHER. Everyone takes a ticket on arrival. A thread may enter only when its ticket is
+//   being served; a reader then calls the next ticket straight away (so a run of readers enters
+//   at once), while a writer waits for the room to be empty. Nobody waits behind threads that
+//   arrived later, so nobody starves. (This is the party-bathroom ticket idea, problem 11.)
+//
+// FOLLOW-UP 2: "Add tryLock with a timeout."
+// Why they ask: real code needs to give up rather than hang (e.g. a request with a deadline).
+// What we propose: tryWriteLockFor(ms): wait_until a deadline. With tickets there's a catch —
+//   if a thread gives up, its ticket must not block everyone behind it. So a writer that times
+//   out marks its ticket as "abandoned", and whoever calls the next ticket skips abandoned ones.
+//
+// FOLLOW-UP 3: "Can a reader upgrade to a writer?"
+// Why they ask: it's a deadlock trap. Two readers both wanting to upgrade each wait for the
+//   other to stop reading — forever.
+// What we propose: don't offer upgrade(). Release the read lock, take the write lock, and
+//   re-check whatever you read (it may have changed in between). If upgrade is required,
+//   allow only ONE "upgradeable" reader at a time, so two can never wait on each other.
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class FairReadWriteLock {
+    mutex m;
+    condition_variable cv;
+    int nextTicket;                 // handed to each arriving thread
+    int nowServing;                 // the ticket allowed to try entering now
+    int readers;
+    bool writing;
+    set<int> abandoned;             // tickets of writers that gave up (follow-up 2)
+
+    void callNextTicket() {         // call with the lock held
+        nowServing++;
+        while (abandoned.count(nowServing)) {       // skip tickets nobody will use
+            abandoned.erase(nowServing);
+            nowServing++;
+        }
+        cv.notify_all();
+    }
+
+public:
+    FairReadWriteLock() {
+        nextTicket = 0;
+        nowServing = 0;
+        readers = 0;
+        writing = false;
+    }
+
+    void readLock() {
+        unique_lock<mutex> lock(m);
+        int myTicket = nextTicket;
+        nextTicket++;
+        while (myTicket != nowServing || writing) cv.wait(lock);
+        readers++;
+        callNextTicket();           // the next in line may be a reader too: let it in now
+    }
+
+    void readUnlock() {
+        lock_guard<mutex> lock(m);
+        readers--;
+        if (readers == 0) cv.notify_all();
+    }
+
+    void writeLock() {
+        unique_lock<mutex> lock(m);
+        int myTicket = nextTicket;
+        nextTicket++;
+        while (myTicket != nowServing || writing || readers > 0) cv.wait(lock);
+        writing = true;
+        callNextTicket();           // the next in line waits until I'm done (writing is true)
+    }
+
+    // Follow-up 2: returns false if the lock wasn't free within timeoutMs.
+    bool tryWriteLockFor(int timeoutMs) {
+        unique_lock<mutex> lock(m);
+        int myTicket = nextTicket;
+        nextTicket++;
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (myTicket != nowServing || writing || readers > 0) {
+            if (cv.wait_until(lock, deadline) == cv_status::timeout) {
+                if (myTicket == nowServing && !writing && readers == 0) break;   // free after all
+                if (myTicket == nowServing) callNextTicket();   // my turn came: pass it on
+                else abandoned.insert(myTicket);                // not yet: mark it to be skipped
+                return false;
+            }
+        }
+        writing = true;
+        callNextTicket();
+        return true;
+    }
+
+    void writeUnlock() {
+        lock_guard<mutex> lock(m);
+        writing = false;
+        cv.notify_all();
+    }
+};
+
+FairReadWriteLock* rwlock;
+atomic<int> activeReaders(0), activeWriters(0);
+int sharedCounter = 0;
+
+void readerThread() {
+    for (int i = 0; i < 2000; i++) {
+        rwlock->readLock();
+        activeReaders++;
+        assert(activeWriters == 0);
+        activeReaders--;
+        rwlock->readUnlock();
+    }
+}
+
+void writerThread() {
+    for (int i = 0; i < 1000; i++) {
+        rwlock->writeLock();
+        activeWriters++;
+        assert(activeWriters == 1 && activeReaders == 0);
+        sharedCounter++;
+        activeWriters--;
+        rwlock->writeUnlock();
+    }
+}
+
+bool impatientResult = true;
+void impatientWriter() { impatientResult = rwlock->tryWriteLockFor(30); }
+
+void run() {
+    rwlock = new FairReadWriteLock();
+    vector<thread> threads;
+    for (int i = 0; i < 4; i++) threads.push_back(thread(readerThread));
+    for (int i = 0; i < 3; i++) threads.push_back(thread(writerThread));
+    for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
+    assert(sharedCounter == 3000);
+
+    // A reader holds the lock; a writer that gives up must not block the next reader.
+    rwlock->readLock();
+    thread w(impatientWriter);
+    w.join();
+    assert(impatientResult == false);
+    rwlock->readUnlock();
+    rwlock->readLock();             // would hang if the abandoned ticket weren't skipped
+    rwlock->readUnlock();
+    delete rwlock;
+    cout << "Solution 2 OK: fair to readers and writers, timed writer gives up cleanly\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -221,7 +391,7 @@ void stress(const char* name) {
     });
     for (auto& t : ts) t.join();
     assert(data == 10000);
-    std::cout << "Solution 2 OK: " << name << "\n";
+    std::cout << "Solution 3 OK: " << name << "\n";
 }
 
 void run() {

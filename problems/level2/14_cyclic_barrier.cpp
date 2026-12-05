@@ -10,6 +10,15 @@
 #include <atomic>
 #include <vector>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <set>
+#include <deque>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -21,6 +30,7 @@ using namespace std;
 //  - a `round` counter so the same barrier can be reused — read the comment in wait()
 //  - an array of atomic<int> in the test — BASICS §6
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class Barrier {
@@ -70,12 +80,136 @@ int main() {
     for (int i = 0; i < THREADS; i++) threads.push_back(thread(worker));
     for (int i = 0; i < THREADS; i++) threads[i].join();
     cout << "Solution 1 OK: " << ROUNDS << " rounds\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Run an action once per round, when the last thread arrives."
+// Why they ask: Java's CyclicBarrier has a 'barrier action' (e.g. merge the results of a
+//   round before the next one starts).
+// What we propose: the last thread to arrive runs the action BEFORE opening the gate, while
+//   everyone else is still waiting — so the action sees a consistent state.
+//
+// FOLLOW-UP 2: "What if a thread never arrives? Others shouldn't wait forever."
+// Why they ask: one crashed or stuck worker would hang every other worker.
+// What we propose: waitFor(timeoutMs). If it times out, the barrier becomes BROKEN: every
+//   waiter (now and later) returns false, so all threads learn something went wrong instead
+//   of some passing and some hanging. reset() makes it usable again.
+//
+// FOLLOW-UP 3: "A worker finishes early and won't come back."
+// Why they ask: with a fixed count, the others would wait for it forever.
+// What we propose: arriveAndLeave(): count this thread as arrived for this round AND lower the
+//   number of parties for later rounds (Java's Phaser.arriveAndDeregister).
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class Barrier2 {
+    mutex m;
+    condition_variable cv;
+    int parties;
+    int arrived;
+    int round;
+    bool broken;
+    function<void()> action;
+
+    void openGate() {               // call with the lock held, when the last thread arrives
+        if (action) action();       // follow-up 1: runs while everyone else is still waiting
+        arrived = 0;
+        round++;
+        cv.notify_all();
+    }
+
+public:
+    Barrier2(int parties, function<void()> action) {
+        this->parties = parties;
+        this->action = action;
+        arrived = 0;
+        round = 0;
+        broken = false;
+    }
+
+    // Returns true when everyone arrived; false if the barrier is (or becomes) broken.
+    bool waitFor(int timeoutMs) {
+        unique_lock<mutex> lock(m);
+        if (broken) return false;
+        int myRound = round;
+        arrived++;
+        if (arrived == parties) {
+            openGate();
+            return true;
+        }
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (round == myRound && !broken) {
+            if (cv.wait_until(lock, deadline) == cv_status::timeout && round == myRound) {
+                broken = true;              // follow-up 2: tell everybody
+                cv.notify_all();
+                return false;
+            }
+        }
+        return round != myRound;            // false if we were woken because it broke
+    }
+
+    void arriveAndLeave() {                 // follow-up 3
+        lock_guard<mutex> lock(m);
+        parties--;
+        if (parties > 0 && arrived == parties) openGate();   // I was the last one they waited for
+    }
+
+    void reset() {
+        lock_guard<mutex> lock(m);
+        broken = false;
+        arrived = 0;
+        round++;
+        cv.notify_all();
+    }
+};
+
+int roundsCompleted = 0;                    // changed only by the action, under the barrier's lock
+void countRound() { roundsCompleted++; }
+
+Barrier2* barrier2;
+atomic<int> failures(0);
+
+void worker(int rounds) {
+    for (int r = 0; r < rounds; r++) {
+        if (!barrier2->waitFor(2000)) failures++;
+    }
+    barrier2->arriveAndLeave();             // done: don't make the others wait for me
+}
+
+void run() {
+    // 4 workers that stop after different numbers of rounds.
+    barrier2 = new Barrier2(4, countRound);
+    thread a(worker, 10), b(worker, 20), c(worker, 30), d(worker, 30);
+    a.join(); b.join(); c.join(); d.join();
+    assert(failures == 0);
+    assert(roundsCompleted == 30);
+    delete barrier2;
+
+    // A missing thread: the barrier breaks instead of hanging.
+    barrier2 = new Barrier2(3, nullptr);
+    bool first = barrier2->waitFor(30);     // only 1 of 3 arrives
+    assert(!first);
+    assert(!barrier2->waitFor(30));         // stays broken...
+    barrier2->reset();                      // ...until reset
+    delete barrier2;
+    cout << "Solution 2 OK: round action, timeouts break the barrier, workers can leave early\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -112,6 +246,6 @@ void run() {
         }
     });
     for (auto& t : ts) t.join();
-    std::cout << "Solution 2 OK: " << ROUNDS << " rounds, no thread ever ran ahead\n";
+    std::cout << "Solution 3 OK: " << ROUNDS << " rounds, no thread ever ran ahead\n";
 }
 }  // namespace advanced

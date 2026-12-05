@@ -29,6 +29,14 @@
 #include <string>
 #include <atomic>
 #include <cassert>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <set>
+#include <deque>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -40,6 +48,7 @@ using namespace std;
 //  - a wait-for graph stored as two maps: owner[lock] and waitingFor[thread] — GLOSSARY
 //  - unordered_map lookups with find()/count() — BASICS §10
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class LockManager {
@@ -126,12 +135,151 @@ int main() {
     cout << "Solution 1 OK: " << manager->deadlocksDetected << " deadlocks detected and broken, "
          << retries << " retries\n";
     delete manager;
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Detect POTENTIAL deadlocks from lock order, even in runs that
-// happened not to hang (a simple "lockdep"). Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "When you find a deadlock, which thread should give up?"
+// Why they ask: Solution 1 always makes the thread that CLOSED the cycle give up. That thread
+//   may have done the most work, or it may be the same unlucky thread every time.
+// What we propose: give each thread a priority (here: its start time — older = more
+//   important, as databases do) and make the YOUNGEST thread in the cycle the victim. The
+//   victim's waiting lock() returns false; it releases everything and retries. Because a
+//   retried thread keeps its original start time, it gets older and eventually wins — no
+//   thread can be the victim forever (no starvation).
+//
+// FOLLOW-UP 2: "Victims retry immediately and collide again. Now what?"
+// What we propose: back off for a random, growing time before retrying (concept 7, livelock).
+//
+// FOLLOW-UP 3: "Simpler alternative to building a wait-for graph?"
+// What we propose (explain): lock with a timeout (try_lock_for) and treat a timeout as "maybe a
+//   deadlock". Simple, but it can't tell a deadlock from a slow lock holder, so it gives up
+//   more often than needed. Prevention (a global lock order) avoids the problem entirely and is
+//   the usual choice in application code.
+// ---------------------------------------------------------------------------------------
+class VictimLockManager {
+    mutex m;
+    condition_variable cv;
+    map<int, int> owner;            // lockId -> thread holding it
+    map<int, int> waitingFor;       // threadId -> lockId it waits for
+    map<int, long long> startTime;  // threadId -> priority (smaller = older = wins)
+    set<int> victims;               // threads told to give up
+
+    // If `me` waiting for lockId closes a cycle, return the youngest thread in it; else -1.
+    int youngestInCycle(int me, int lockId) {
+        int youngest = me;
+        int lock = lockId;
+        while (owner.count(lock)) {
+            int holder = owner[lock];
+            if (startTime[holder] > startTime[youngest]) youngest = holder;
+            if (holder == me) return youngest;
+            if (!waitingFor.count(holder)) return -1;
+            lock = waitingFor[holder];
+        }
+        return -1;
+    }
+
+public:
+    int victimsChosen = 0;
+
+    void begin(int me, long long priority) {    // call once per "transaction", keep it on retry
+        lock_guard<mutex> lock(m);
+        if (!startTime.count(me)) startTime[me] = priority;
+    }
+
+    // Returns true once the lock is held, false if this thread was chosen as the victim.
+    bool lock(int me, int lockId) {
+        unique_lock<mutex> guard(m);
+        while (owner.count(lockId)) {
+            int victim = youngestInCycle(me, lockId);
+            if (victim != -1) {
+                victimsChosen++;
+                if (victim == me) return false;
+                victims.insert(victim);         // someone else gives up...
+                cv.notify_all();                // ...wake it so it notices
+            }
+            if (victims.count(me)) {
+                victims.erase(me);
+                return false;
+            }
+            waitingFor[me] = lockId;
+            cv.wait(guard);
+            waitingFor.erase(me);
+            if (victims.count(me)) {
+                victims.erase(me);
+                return false;
+            }
+        }
+        owner[lockId] = me;
+        return true;
+    }
+
+    void unlock(int me, int lockId) {
+        lock_guard<mutex> guard(m);
+        if (owner.count(lockId) && owner[lockId] == me) owner.erase(lockId);
+        cv.notify_all();
+    }
+
+    void finished(int me) {                     // transaction done: forget its priority
+        lock_guard<mutex> guard(m);
+        startTime.erase(me);
+    }
+};
+
+VictimLockManager* manager;
+int balance[3] = {0, 1000, 1000};
+atomic<int> retries(0);
+
+void transfer(int me, long long priority, int from, int to) {
+    manager->begin(me, priority);
+    mt19937 rng(me * 7919 + priority);
+    int attempt = 0;
+    while (true) {
+        bool gotFrom = manager->lock(me, from);
+        bool gotTo = gotFrom && manager->lock(me, to);
+        if (gotFrom && gotTo) break;
+        if (gotFrom) manager->unlock(me, from); // victim: release what I hold
+        retries++;
+        attempt++;
+        int maxWait = 20 << min(attempt, 5);    // follow-up 2: random, growing back-off
+        this_thread::sleep_for(chrono::microseconds(rng() % maxWait));
+    }
+    balance[from] -= 1;
+    balance[to] += 1;
+    manager->unlock(me, to);
+    manager->unlock(me, from);
+    manager->finished(me);
+}
+
+void runner(int me, int from, int to) {
+    for (int i = 0; i < 1000; i++) transfer(me, (long long)i * 10 + me, from, to);
+}
+
+void run() {
+    manager = new VictimLockManager();
+    thread a(runner, 1, 1, 2), b(runner, 2, 2, 1);
+    a.join();
+    b.join();
+    assert(balance[1] == 1000 && balance[2] == 1000);
+    cout << "Solution 2 OK: " << manager->victimsChosen << " deadlocks broken by picking the youngest, "
+         << retries << " retries\n";
+    delete manager;
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Detect POTENTIAL deadlocks from lock order, even in runs that
+// happened not to hang (a simple "lockdep"). Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -189,7 +337,7 @@ void run() {
     std::thread t3([&] { take("C"); take("A"); drop("A"); drop("C"); });
     t3.join();                                               // C -> A closes A -> B -> C -> A
     assert(checker.warnings.size() == 1);
-    std::cout << "Solution 2 OK: " << checker.warnings[0] << " (via a 3-lock cycle that never hung)\n";
+    std::cout << "Solution 3 OK: " << checker.warnings[0] << " (via a 3-lock cycle that never hung)\n";
 }
 // Discuss: how to break a detected deadlock — pick a victim (youngest transaction, fewest locks,
 // least work done), make it release everything and retry, as Solution 1 does. Livelock risk:

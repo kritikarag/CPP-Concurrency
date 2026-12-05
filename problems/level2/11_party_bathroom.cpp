@@ -14,6 +14,12 @@
 #include <deque>
 #include <algorithm>
 #include <cassert>
+#include <string>
+#include <functional>
+#include <map>
+#include <set>
+#include <random>
+#include <stdexcept>
 using namespace std;
 
 // =====================================================================================
@@ -25,6 +31,7 @@ using namespace std;
 //  - a ticket system (nextTicket / nowServing) for strict first-come-first-served order
 //  - char 'D' / 'R' to store the party
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // Strict FIFO using tickets, like a bank queue: take a number, wait until it is called.
@@ -92,12 +99,171 @@ int main() {
     }
     for (int i = 0; i < 60; i++) people[i].join();
     cout << "Solution 1 OK: never mixed, never more than 3\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Strict first-come-first-served is fair but slow. A Democrat behind a waiting
+//   Republican can't go in, even when the bathroom is full of Democrats with a free spot."
+// Why they ask: tickets serialise everyone. They want fairness WITHOUT losing that throughput.
+// What we propose: "turns" with a bounded bypass. The party inside keeps letting its own people
+//   in, but once the other party is waiting, at most `maxBypass` more of the current party may
+//   enter; after that, no more enter until the room empties and the other party gets a turn.
+//   Everyone still gets in within a bounded wait, and same-party people share the room.
+//
+// FOLLOW-UP 2: "What if someone gets tired of waiting and leaves the queue?"
+// Why they ask: with tickets this is hard — a ticket that's never used blocks everyone behind
+//   it (you'd have to skip it). Without tickets it's easy.
+// What we propose: enterFor(party, timeoutMs). On timeout, remove yourself from the waiting
+//   count and notify, because your leaving may unblock the other party.
+//
+// FOLLOW-UP 3: "Capacity other than 3, more than two parties?"
+// What we propose: capacity is a constructor argument; parties are just chars, counted in a map.
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class TurnBathroom {
+    int capacity;
+    int maxBypass;
+    int inside;
+    char partyInside;               // party of the people inside (when inside > 0)
+    char turnParty;                 // party whose turn it is
+    int admittedThisTurn;           // people of turnParty let in since the turn began
+    map<char, int> waiting;         // people waiting, per party
+    int totalWaiting;
+    mutex m;
+    condition_variable cv;
+
+    bool canEnter(char party) {     // call with the lock held
+        if (inside == capacity) return false;                       // full
+        if (inside > 0 && partyInside != party) return false;      // the other party is inside
+        bool othersWaiting = totalWaiting - waiting[party] > 0;
+        // My party has had its share of this turn while others wait: hold back (follow-up 1).
+        if (turnParty == party && othersWaiting && admittedThisTurn >= maxBypass) return false;
+        return true;
+    }
+    // With 3+ parties, which waiting party gets the next turn is decided by whoever wakes first.
+    // To guarantee an order between parties too, keep a queue of parties (problem 29 does this).
+
+    void admit(char party) {        // call with the lock held, after canEnter returned true
+        if (turnParty != party) {   // a new turn starts
+            turnParty = party;
+            admittedThisTurn = 0;
+        }
+        admittedThisTurn++;
+        inside++;
+        partyInside = party;
+        waiting[party]--;
+        totalWaiting--;
+    }
+
+public:
+    TurnBathroom(int capacity, int maxBypass) {
+        this->capacity = capacity;
+        this->maxBypass = maxBypass;
+        inside = 0;
+        partyInside = ' ';
+        turnParty = ' ';
+        admittedThisTurn = 0;
+        totalWaiting = 0;
+    }
+
+    void enter(char party) {
+        unique_lock<mutex> lock(m);
+        waiting[party]++;
+        totalWaiting++;
+        while (!canEnter(party)) cv.wait(lock);
+        admit(party);
+    }
+
+    bool enterFor(char party, int timeoutMs) {          // follow-up 2
+        unique_lock<mutex> lock(m);
+        waiting[party]++;
+        totalWaiting++;
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (!canEnter(party)) {
+            if (cv.wait_until(lock, deadline) == cv_status::timeout && !canEnter(party)) {
+                waiting[party]--;                        // leave the queue...
+                totalWaiting--;
+                cv.notify_all();                         // ...which may let the other party in
+                return false;
+            }
+        }
+        admit(party);
+        return true;
+    }
+
+    void leave() {
+        lock_guard<mutex> lock(m);
+        inside--;
+        cv.notify_all();
+    }
+};
+
+TurnBathroom* bathroom2;
+mutex checkMutex;
+map<char, int> insideNow;           // the test's own count of who is inside
+
+void use(char party) {
+    {
+        lock_guard<mutex> lock(checkMutex);
+        insideNow[party]++;
+        int total = 0;
+        for (map<char, int>::iterator it = insideNow.begin(); it != insideNow.end(); it++) {
+            total += it->second;
+            if (it->first != party) assert(it->second == 0);   // never mixed
+        }
+        assert(total <= 3);
+    }
+    this_thread::sleep_for(chrono::microseconds(300));
+    lock_guard<mutex> lock(checkMutex);
+    insideNow[party]--;
+}
+
+void person(char party) {
+    for (int i = 0; i < 30; i++) {
+        bathroom2->enter(party);
+        use(party);
+        bathroom2->leave();
+    }
+}
+
+bool gaveUp = false;
+void impatientPerson() { gaveUp = !bathroom2->enterFor('R', 30); }
+
+void run() {
+    bathroom2 = new TurnBathroom(3, 4);
+    vector<thread> people;
+    for (int i = 0; i < 6; i++) people.push_back(thread(person, 'D'));
+    for (int i = 0; i < 3; i++) people.push_back(thread(person, 'R'));
+    for (int i = 0; i < 2; i++) people.push_back(thread(person, 'G'));   // a third party
+    for (int i = 0; i < (int)people.size(); i++) people[i].join();
+
+    bathroom2->enter('D');                          // a Democrat stays inside...
+    thread r(impatientPerson);                      // ...so a Republican gives up after 30 ms
+    r.join();
+    assert(gaveUp);
+    bathroom2->leave();
+    bathroom2->enter('R');                          // and the queue isn't stuck afterwards
+    bathroom2->leave();
+    delete bathroom2;
+    cout << "Solution 2 OK: three parties take turns, same-party sharing, timeouts leave cleanly\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -173,7 +339,7 @@ void simulate(const char* name) {
         });
     }
     for (auto& t : ts) t.join();
-    std::cout << "Solution 2 OK: " << name << " — 60 visits, never mixed, never over capacity\n";
+    std::cout << "Solution 3 OK: " << name << " — 60 visits, never mixed, never over capacity\n";
 }
 
 void run() {

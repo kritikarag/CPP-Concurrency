@@ -14,6 +14,13 @@
 #include <deque>
 #include <optional>
 #include <cassert>
+#include <string>
+#include <functional>
+#include <map>
+#include <set>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -25,6 +32,7 @@ using namespace std;
 //  - two condition variables: one for "not full", one for "not empty" — BASICS §5
 //  - notify_one is enough here: any one waiting consumer (or producer) can make progress
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // Same shape as LeetCode 1188.
@@ -79,12 +87,159 @@ int main() {
     p1.join(); p2.join(); c1.join(); c2.join();
     assert(total == 2LL * ITEMS * (ITEMS + 1) / 2 && bq.size() == 0);
     cout << "Solution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Add offer(item, timeout) and poll(timeout) that give up after a while."
+// Why they ask: callers often can't block forever (a request handler with a deadline).
+// What we propose: compute a deadline once, then wait_until(deadline) inside the same while
+//   loop. If the deadline passes and the condition is still false, return false.
+//   Using one deadline (not wait_for in a loop) means spurious wakeups can't stretch the wait.
+//
+// FOLLOW-UP 2: "How do you shut it down? Consumers are blocked in dequeue forever."
+// Why they ask: every real queue needs a clean way to stop.
+// What we propose: close(). After it: enqueue fails, dequeue keeps returning the items that
+//   are left, then returns false. close() notifies ALL waiters on both CVs, because every
+//   blocked thread must wake up and see `closed`.
+//
+// FOLLOW-UP 3: "Non-blocking versions?"
+// What we propose: tryEnqueue/tryDequeue: same lock, but return false instead of waiting.
+//
+// FOLLOW-UP 4: "Why two condition variables? Why notify_one?"
+// What we propose: producers and consumers wait for different things. With separate CVs,
+//   notify_one always wakes a thread that can use the change (a consumer for a new item, a
+//   producer for a free slot). With ONE shared CV, notify_one could wake the wrong kind of
+//   thread and the wake-up is lost (drill 1 in debugging/ shows this hang).
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class TimedQueue {
+    queue<int> q;
+    int capacity;
+    bool closed;
+    mutex m;
+    condition_variable notFull, notEmpty;
+
+public:
+    TimedQueue(int capacity) {
+        this->capacity = capacity;
+        closed = false;
+    }
+
+    // Returns false if the queue stayed full until the timeout, or is closed.
+    bool offer(int item, int timeoutMs) {
+        unique_lock<mutex> lock(m);
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while ((int)q.size() == capacity && !closed) {
+            if (notFull.wait_until(lock, deadline) == cv_status::timeout) break;
+        }
+        if (closed || (int)q.size() == capacity) return false;
+        q.push(item);
+        notEmpty.notify_one();
+        return true;
+    }
+
+    // Returns false if nothing arrived before the timeout, or the queue is closed and empty.
+    bool poll(int& item, int timeoutMs) {
+        unique_lock<mutex> lock(m);
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (q.empty() && !closed) {
+            if (notEmpty.wait_until(lock, deadline) == cv_status::timeout) break;
+        }
+        if (q.empty()) return false;            // timed out, or closed and drained
+        item = q.front();
+        q.pop();
+        notFull.notify_one();
+        return true;
+    }
+
+    bool tryEnqueue(int item) {                 // follow-up 3
+        lock_guard<mutex> lock(m);
+        if (closed || (int)q.size() == capacity) return false;
+        q.push(item);
+        notEmpty.notify_one();
+        return true;
+    }
+
+    bool tryDequeue(int& item) {
+        lock_guard<mutex> lock(m);
+        if (q.empty()) return false;
+        item = q.front();
+        q.pop();
+        notFull.notify_one();
+        return true;
+    }
+
+    bool isClosedAndEmpty() {
+        lock_guard<mutex> lock(m);
+        return closed && q.empty();
+    }
+
+    void close() {                              // follow-up 2
+        lock_guard<mutex> lock(m);
+        closed = true;
+        notFull.notify_all();
+        notEmpty.notify_all();
+    }
+};
+
+TimedQueue* tq;
+atomic<long long> received(0);
+
+void producer() {
+    for (int i = 1; i <= 2000; i++) {
+        while (!tq->offer(i, 5)) {}             // retry until there's room
+    }
+}
+
+void consumer() {
+    int item;
+    while (true) {
+        if (tq->poll(item, 20)) received += item;   // got one
+        else if (tq->isClosedAndEmpty()) return;    // nothing more will ever come
+        // else: just a timeout while producers are slow; try again
+    }
+}
+
+void run() {
+    // Timeouts on their own.
+    TimedQueue small(1);
+    int x;
+    assert(!small.poll(x, 30));                 // empty: gives up after ~30 ms
+    assert(small.offer(7, 10));
+    assert(!small.offer(8, 30));                // full: gives up
+    assert(small.poll(x, 10) && x == 7);
+    small.close();
+    assert(!small.offer(9, 10));                // closed: refuses
+
+    // Producers and consumers with close().
+    tq = new TimedQueue(4);
+    thread p1(producer), p2(producer), c1(consumer), c2(consumer);
+    p1.join();
+    p2.join();
+    tq->close();
+    c1.join();
+    c2.join();
+    assert(received == 2LL * 2000 * 2001 / 2);
+    delete tq;
+    cout << "Solution 2 OK: offer/poll with timeouts, try versions, clean close\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -194,7 +349,7 @@ void run() {
         for (auto& t : cons) t.join();
         assert(got == P * PER && sum == (long)P * PER * (PER + 1) / 2);
         assert(!q.try_dequeue_for(std::chrono::milliseconds(10)));
-        std::cout << "Solution 2 OK (condition variables): " << got << " items, clean shutdown\n";
+        std::cout << "Solution 3 OK (condition variables): " << got << " items, clean shutdown\n";
     }
     {
         SemaphoreQueue<int, 8> q;
@@ -204,7 +359,7 @@ void run() {
         for (int c = 0; c < C; ++c) ts.emplace_back([&] { for (int i = 0; i < PER; ++i) sum += q.dequeue(); });
         for (auto& t : ts) t.join();
         assert(sum == (long)P * PER * (PER + 1) / 2);
-        std::cout << "Solution 2 OK (semaphores)\n";
+        std::cout << "Solution 3 OK (semaphores)\n";
     }
 }
 // Interview questions to be ready for:

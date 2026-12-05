@@ -23,6 +23,13 @@
 #include <stdexcept>
 #include <functional>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <map>
+#include <set>
+#include <deque>
+#include <random>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -34,6 +41,7 @@ using namespace std;
 //  - this_thread::get_id() and thread::id: "which thread am I?" — BASICS §20
 //  - thread::id() with no argument means "no thread" — BASICS §20
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class ReentrantLock {
@@ -125,14 +133,197 @@ int main() {
     rlock->unlock();
     delete rlock;
     cout << "Solution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Built on top of a real std::mutex plus an atomic owner, the way
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Is your lock fair? Could a thread wait forever?"
+// Why they ask: in Solution 1, whoever wakes first after unlock() wins. A thread can lose that
+//   race again and again.
+// What we propose: tickets. Each NEW acquirer takes a ticket and waits until it's served; the
+//   owner's re-entries don't take tickets (they already hold the lock).
+//
+// FOLLOW-UP 2: "Add tryLockFor(timeout)."
+// What we propose: wait_until a deadline. With tickets, a thread that gives up must not leave
+//   its ticket blocking everyone behind it, so it's marked abandoned and skipped (the same
+//   trick as the fair reader–writer lock, problem 9).
+//
+// FOLLOW-UP 3: "The owner, possibly holding the lock 3 levels deep, needs to wait for a
+//   condition (like cv.wait). What happens?"
+// Why they ask: a normal condition wait releases the lock ONCE. If the owner holds it 3 times,
+//   releasing once still leaves it locked, so nobody can ever make the condition true: a hang.
+// What we propose: waitUntil(condition) that saves the hold count, releases the lock
+//   COMPLETELY, waits, then re-acquires it and restores the count.
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class FairReentrantLock {
+    mutex m;
+    condition_variable cv;
+    thread::id owner;
+    int holdCount;
+    int nextTicket;
+    int nowServing;
+    set<int> abandoned;
+
+    void serveNext() {              // call with the lock held, when the lock is released
+        nowServing++;
+        while (abandoned.count(nowServing)) {
+            abandoned.erase(nowServing);
+            nowServing++;
+        }
+        cv.notify_all();
+    }
+
+    void acquireFresh(unique_lock<mutex>& lock) {   // wait for a ticket's turn and take the lock
+        int myTicket = nextTicket;
+        nextTicket++;
+        while (myTicket != nowServing || holdCount > 0) cv.wait(lock);
+        owner = this_thread::get_id();
+    }
+
+public:
+    FairReentrantLock() {
+        holdCount = 0;
+        nextTicket = 0;
+        nowServing = 0;
+    }
+
+    void lock() {
+        unique_lock<mutex> guard(m);
+        if (holdCount > 0 && owner == this_thread::get_id()) {
+            holdCount++;                            // re-entry: no ticket needed
+            return;
+        }
+        acquireFresh(guard);
+        holdCount = 1;
+    }
+
+    bool tryLockFor(int timeoutMs) {                // follow-up 2
+        unique_lock<mutex> guard(m);
+        if (holdCount > 0 && owner == this_thread::get_id()) {
+            holdCount++;
+            return true;
+        }
+        int myTicket = nextTicket;
+        nextTicket++;
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (myTicket != nowServing || holdCount > 0) {
+            if (cv.wait_until(guard, deadline) == cv_status::timeout
+                && (myTicket != nowServing || holdCount > 0)) {
+                abandoned.insert(myTicket);         // my turn hasn't come: skip my ticket later
+                return false;
+            }
+        }
+        owner = this_thread::get_id();
+        holdCount = 1;
+        return true;
+    }
+
+    void unlock() {
+        lock_guard<mutex> guard(m);
+        if (holdCount == 0 || owner != this_thread::get_id()) throw runtime_error("not the owner");
+        holdCount--;
+        if (holdCount == 0) {
+            owner = thread::id();
+            serveNext();
+        }
+    }
+
+    // Follow-up 3: release ALL levels while waiting for `ready()`, then restore them.
+    // ready() is only ever checked while this thread OWNS the lock, so it may read data that
+    // other threads change only while holding this lock (just like a normal condition wait).
+    void waitUntil(function<bool()> ready) {
+        unique_lock<mutex> guard(m);
+        if (ready()) return;
+        int savedCount = holdCount;
+        while (true) {
+            holdCount = 0;                          // release every level...
+            owner = thread::id();
+            serveNext();
+            cv.wait(guard);                         // ...sleep until someone unlocks (unlock notifies)
+            acquireFresh(guard);                    // own the lock again, in ticket order
+            holdCount = savedCount;                 // restore the depth
+            if (ready()) return;                    // checked while owning the lock
+        }
+    }
+};
+
+FairReentrantLock* rl;
+int counter = 0;
+bool dataReady = false;
+
+void nested(int depth) {
+    rl->lock();
+    counter++;
+    if (depth > 1) nested(depth - 1);
+    rl->unlock();
+}
+
+void worker() { for (int i = 0; i < 500; i++) nested(3); }
+
+bool isReady() { return dataReady; }
+
+void deepWaiter() {
+    rl->lock();
+    rl->lock();
+    rl->lock();                                     // holds it 3 levels deep
+    rl->waitUntil(isReady);                         // must release all 3 or the producer hangs
+    counter += 1000;
+    rl->unlock();
+    rl->unlock();
+    rl->unlock();
+}
+
+void producer() {
+    this_thread::sleep_for(chrono::milliseconds(20));
+    rl->lock();                                     // only possible if the waiter released fully
+    dataReady = true;
+    rl->unlock();                                   // unlock wakes the waiter
+}
+
+bool gotIt = true;
+void impatient() { gotIt = rl->tryLockFor(30); }
+
+void run() {
+    rl = new FairReentrantLock();
+    vector<thread> threads;
+    for (int i = 0; i < 4; i++) threads.push_back(thread(worker));
+    for (int i = 0; i < 4; i++) threads[i].join();
+    assert(counter == 4 * 500 * 3);
+
+    thread w(deepWaiter), p(producer);
+    w.join();
+    p.join();
+    assert(counter == 4 * 500 * 3 + 1000);
+
+    rl->lock();                                     // main holds it...
+    thread t(impatient);
+    t.join();
+    assert(!gotIt);                                 // ...so the other thread gives up
+    rl->unlock();
+    rl->lock();                                     // and the abandoned ticket doesn't block us
+    rl->unlock();
+    delete rl;
+    cout << "Solution 2 OK: fair tickets, timed lock, waiting releases every level\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Built on top of a real std::mutex plus an atomic owner, the way
 // library recursive mutexes work: the owner's re-entry never touches the mutex at all.
 // Also: usable with lock_guard / scoped_lock, and a fair (first-come first-served) variant.
-// Read after Solution 1.
+// Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -212,7 +403,7 @@ void run() {
     RecursiveMutex a; FairReentrantLock b;
     assert(hammer(a) == 16000);
     assert(hammer(b) == 16000);
-    std::cout << "Solution 2 OK: recursive mutex on std::mutex, and a fair ticket version\n";
+    std::cout << "Solution 3 OK: recursive mutex on std::mutex, and a fair ticket version\n";
 }
 // Discuss: what about a condition variable with a reentrant lock? cv.wait must release the lock
 // COMPLETELY (all `count` levels) and restore the count afterwards — std::condition_variable_any

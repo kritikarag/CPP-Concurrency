@@ -10,6 +10,15 @@
 #include <optional>
 #include <memory>
 #include <cassert>
+#include <string>
+#include <functional>
+#include <map>
+#include <set>
+#include <deque>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
+#include <condition_variable>
 using namespace std;
 
 // =====================================================================================
@@ -23,6 +32,7 @@ using namespace std;
 //  - returning bool + an output parameter `int& value` instead of a separate top()
 //  - atomic<long long> counters in the test — BASICS §6
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // WHERE IS THE UNLOCK? (read this if lock_guard is new to you)
@@ -177,12 +187,143 @@ int main() {
     delete listStack;
     delete vectorStack;
     cout << "Solution 1 OK: linked-list and vector stacks, every value popped exactly once\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Why not a separate top() and pop(), like std::stack?"
+// Why they ask: it's the classic check-then-act race. Thread A calls top(), thread B pops,
+//   then A pops — A removed an item it never saw.
+// What we propose: one call that checks AND removes under the same lock: bool pop(int&).
+//   (Solution 1 already does this; say WHY when asked.)
+//
+// FOLLOW-UP 2: "Make pop() wait until there's something to pop, instead of returning false."
+// Why they ask: consumers shouldn't spin calling pop() in a loop.
+// What we propose: a condition variable. waitAndPop() sleeps while the stack is empty; push()
+//   notifies one waiter. Plus close(): wakes everyone and makes waitAndPop return false once
+//   the stack is empty, so consumer threads can finish.
+//
+// FOLLOW-UP 3: "Give the stack a maximum size."
+// Why they ask: an unbounded stack can eat all memory if producers are faster than consumers.
+// What we propose: push() waits while full (a second CV, notFull) — the bounded blocking queue
+//   pattern (problem 8), just LIFO.
+//
+// FOLLOW-UP 4: "Can you make it lock-free?"
+// What we propose (explain, don't code it in 45 minutes): a Treiber stack — head is an atomic
+//   pointer and push/pop retry with compare_exchange. The hard parts are the ABA problem and
+//   knowing when a popped node may be freed (another thread may still be reading it); real
+//   implementations use hazard pointers or epoch-based reclamation. A mutex is the right
+//   interview answer unless they insist.
+// ---------------------------------------------------------------------------------------
+struct Node {
+    int value;
+    Node* next;
+};
+
+class BlockingStack {
+    Node* head;
+    int count;
+    int capacity;
+    bool closed;
+    mutex m;
+    condition_variable notEmpty;    // poppers wait here
+    condition_variable notFull;     // pushers wait here
+
+public:
+    BlockingStack(int capacity) {
+        head = nullptr;
+        count = 0;
+        this->capacity = capacity;
+        closed = false;
+    }
+
+    ~BlockingStack() {
+        while (head != nullptr) {
+            Node* next = head->next;
+            delete head;
+            head = next;
+        }
+    }
+
+    // Returns false if the stack was closed.
+    bool push(int value) {
+        Node* node = new Node;
+        node->value = value;
+        unique_lock<mutex> lock(m);
+        while (count == capacity && !closed) notFull.wait(lock);    // follow-up 3
+        if (closed) {
+            delete node;
+            return false;
+        }
+        node->next = head;
+        head = node;
+        count++;
+        notEmpty.notify_one();                                     // follow-up 2
+        return true;
+    }
+
+    // Waits for an item. Returns false once the stack is closed AND empty.
+    bool waitAndPop(int& value) {
+        Node* oldTop;
+        {
+            unique_lock<mutex> lock(m);
+            while (head == nullptr && !closed) notEmpty.wait(lock);
+            if (head == nullptr) return false;
+            oldTop = head;
+            head = head->next;
+            count--;
+            notFull.notify_one();
+        }
+        value = oldTop->value;
+        delete oldTop;
+        return true;
+    }
+
+    void close() {                   // no more pushes; poppers drain what's left, then stop
+        lock_guard<mutex> lock(m);
+        closed = true;
+        notEmpty.notify_all();
+        notFull.notify_all();
+    }
+};
+
+BlockingStack* bs;
+atomic<long long> popSum(0);
+const int PUSHES = 5000;
+
+void pusher() { for (int i = 1; i <= PUSHES; i++) bs->push(i); }
+void popper() {
+    int value;
+    while (bs->waitAndPop(value)) popSum += value;     // no busy loop: sleeps when empty
+}
+
+void run() {
+    bs = new BlockingStack(8);                          // small, so pushers really block
+    vector<thread> pushers, poppers;
+    for (int i = 0; i < 3; i++) poppers.push_back(thread(popper));
+    for (int i = 0; i < 4; i++) pushers.push_back(thread(pusher));
+    for (int i = 0; i < 4; i++) pushers[i].join();
+    bs->close();                                        // all pushes done: let poppers finish
+    for (int i = 0; i < 3; i++) poppers[i].join();
+    assert(popSum == 4LL * PUSHES * (PUSHES + 1) / 2);
+    delete bs;
+    cout << "Solution 2 OK: blocking pop, bounded push, clean close\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -232,7 +373,7 @@ void run() {
     for (auto& t : ts) t.join();
     long n = (long)P * PER;
     assert(sum == n * (n - 1) / 2 && s.size() == 0);
-    std::cout << "Solution 2 OK: every pushed value popped exactly once\n";
+    std::cout << "Solution 3 OK: every pushed value popped exactly once\n";
 }
 // Follow-ups: a lock-free Treiber stack with compare_exchange (and why the ABA problem
 // needs tagged pointers or hazard pointers), and a blocking wait_and_pop().

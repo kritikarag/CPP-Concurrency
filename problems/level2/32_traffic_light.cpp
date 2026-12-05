@@ -25,6 +25,14 @@
 #include <vector>
 #include <atomic>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <map>
+#include <set>
+#include <deque>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -36,6 +44,7 @@ using namespace std;
 //  - function<void()> callbacks passed in by the caller (turnGreen, crossCar) — BASICS §7
 //  - bind(f, x): a function<void()> that calls f(x) later — BASICS §7
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class TrafficLight {
@@ -97,13 +106,150 @@ int main() {
     assert(switches > 0);
     delete light1;
     cout << "Solution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Cars on the green road cross IN PARALLEL; the light switches
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Solution 1 lets only one car cross at a time. Cars on the SAME road could
+//   cross together."
+// Why they ask: one mutex around the whole crossing is correct but wastes the intersection.
+// What we propose: entry/exit counting (like the reader–writer lock): cars of the green road
+//   enter together; the light may switch only when the intersection is empty. Cars cross
+//   WITHOUT holding the mutex.
+//
+// FOLLOW-UP 2: "Road A is busy all day. Will road B ever get green?"
+// Why they ask: with follow-up 1, road A's cars keep arriving and the intersection never
+//   empties — road B starves.
+// What we propose: bounded bypass. Once road B is waiting, at most `maxBypass` more cars from
+//   road A may enter; then A's cars hold back, the intersection empties, and B gets green.
+//
+// FOLLOW-UP 3: "An ambulance arrives."
+// Why they ask: priority on top of fairness.
+// What we propose: emergency vehicles count separately. While one waits, no ordinary car may
+//   enter on either road; once the intersection is empty the light switches to the ambulance's
+//   road (if needed) and it goes first.
+// ---------------------------------------------------------------------------------------
+class SmartIntersection {
+    int green;                      // 1 = road A, 2 = road B
+    int inside;                     // cars crossing now (all on the green road)
+    int waiting[3];                 // waiting[road]: ordinary cars waiting
+    int passedWhileOtherWaits;      // cars let in on the green road while the other road waited
+    int maxBypass;
+    int emergenciesWaiting;
+    mutex m;
+    condition_variable cv;
+
+public:
+    int switches = 0;
+
+    SmartIntersection(int maxBypass) {
+        green = 1;
+        inside = 0;
+        waiting[0] = waiting[1] = waiting[2] = 0;
+        passedWhileOtherWaits = 0;
+        this->maxBypass = maxBypass;
+        emergenciesWaiting = 0;
+    }
+
+    void switchTo(int road) {       // call with the lock held, only when inside == 0
+        if (green != road) {
+            green = road;
+            switches++;
+        }
+        passedWhileOtherWaits = 0;
+    }
+
+    void carArrives(int road, bool emergency, function<void()> cross) {
+        int other = 3 - road;
+        {
+            unique_lock<mutex> lock(m);
+            if (emergency) {
+                emergenciesWaiting++;
+                while (inside > 0) cv.wait(lock);           // let the intersection empty
+                emergenciesWaiting--;
+                switchTo(road);
+            } else {
+                waiting[road]++;
+                while (true) {
+                    if (emergenciesWaiting > 0) {                       // follow-up 3: give way
+                        cv.wait(lock);
+                        continue;
+                    }
+                    bool otherWaits = waiting[other] > 0;
+                    if (green == road && !(otherWaits && passedWhileOtherWaits >= maxBypass)) break;
+                    if (green != road && inside == 0 && (!otherWaits || passedWhileOtherWaits >= maxBypass)) {
+                        switchTo(road);
+                        break;
+                    }
+                    cv.wait(lock);
+                }
+                waiting[road]--;
+                if (waiting[other] > 0) passedWhileOtherWaits++;
+            }
+            inside++;
+            cv.notify_all();                                // my road may be green now for others too
+        }
+        cross();                                            // follow-up 1: crossing without the lock
+        {
+            lock_guard<mutex> lock(m);
+            inside--;
+            if (inside == 0) cv.notify_all();
+        }
+    }
+};
+
+SmartIntersection* x;
+mutex testMutex;
+int onRoad[3] = {0, 0, 0};
+bool crash = false;
+int mostTogether = 0;
+
+void cross(int road) {
+    {
+        lock_guard<mutex> lock(testMutex);
+        onRoad[road]++;
+        if (onRoad[3 - road] > 0) crash = true;
+        if (onRoad[road] > mostTogether) mostTogether = onRoad[road];
+    }
+    this_thread::sleep_for(chrono::microseconds(200));
+    lock_guard<mutex> lock(testMutex);
+    onRoad[road]--;
+}
+void crossA() { cross(1); }
+void crossB() { cross(2); }
+
+void car(int id) {
+    bool emergency = (id % 50 == 7);
+    if (id % 4 == 0) x->carArrives(2, emergency, crossB);    // road B is the quiet road
+    else x->carArrives(1, emergency, crossA);
+}
+
+void run() {
+    x = new SmartIntersection(5);
+    vector<thread> cars;
+    for (int i = 0; i < 300; i++) cars.push_back(thread(car, i));
+    for (int i = 0; i < (int)cars.size(); i++) cars[i].join();
+    assert(!crash);
+    cout << "Solution 2 OK: up to " << mostTogether << " cars crossed together, " << x->switches
+         << " switches, roads never mixed\n";
+    delete x;
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Cars on the green road cross IN PARALLEL; the light switches
 // only when the intersection is empty; and a waiting road gets green after at most
-// maxBypass more cars from the other road (no starvation). Read after Solution 1.
+// maxBypass more cars from the other road (no starvation). Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -175,7 +321,7 @@ void run() {
     }
     for (auto& t : cars) t.join();
     assert(!bad);
-    std::cout << "Solution 2 OK: roads never mix, up to " << maxTogether
+    std::cout << "Solution 3 OK: roads never mix, up to " << maxTogether
               << " cars crossed together, " << x.switches << " light switches\n";
 }
 // Discuss: maxBypass trades throughput (fewer switches, more cars per green) for fairness
