@@ -28,10 +28,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -105,16 +105,33 @@ int main() {
     for (int i = 0; i < 8; i++) threads.push_back(thread(worker, i));
     for (int i = 0; i < 8; i++) threads[i].join();
     cout << "Solution 1 OK\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// FOLLOW-UP 1: "Solution 1 walks the vector on every call: O(n). Make get and put O(1)."
+// Why they ask: a cache with thousands of entries would spend all its time searching.
+// What we propose: a hash map from key to that key's node in a doubly linked list. The list
+//   keeps the recency order (front = most recent); the map finds a node in O(1); and
+//   list::splice moves a node to the front in O(1) without copying anything.
+//
+// FOLLOW-UP 2: "Most calls are get(). Use a reader–writer lock so gets run in parallel?"
+// Why they ask: it's a trap. It sounds right because get() "only reads".
+// What we propose: no — every get() moves the key to the front of the list, which is a WRITE.
+//   A reader–writer lock would make every get() exclusive anyway, and cost more than a mutex.
+//
+// FOLLOW-UP 3: "One lock for the whole cache is a bottleneck under heavy load."
+// What we propose: shard it — N independent LRU caches, each with its own lock, and the key's
+//   hash picks the shard. Eviction becomes LRU per shard (approximate overall), which is
+//   usually fine. Solution 3 shows it.
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - list + iterators + splice, unordered_map, pair — BASICS §10
@@ -185,7 +202,7 @@ void run() {
     for (int i = 0; i < 8; i++) threads[i].join();
     cout << "Solution 2 OK\n";
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,

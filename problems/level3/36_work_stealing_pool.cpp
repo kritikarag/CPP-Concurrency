@@ -38,10 +38,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -145,16 +145,36 @@ int main() {
         if (pool.ranBy[t] != 0) ranByOthers++;
     }
     cout << "Solution 1 OK: " << ranByOthers << " of 400 tasks were stolen by other workers\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// FOLLOW-UP 1: "One lock for all deques means workers still fight over it."
+// What we propose: each deque gets its OWN mutex. A worker usually touches only its own deque,
+//   so locks are rarely contended; a thief locks just the victim's deque.
+//
+// FOLLOW-UP 2: "Running tasks create more tasks (divide and conquer). Where do those go?"
+// What we propose: onto the CREATING worker's own deque (it's warm in that core's cache).
+//   A thread_local variable lets submit() know which worker is calling it.
+//
+// FOLLOW-UP 3: "How does an idle worker sleep without missing new work in other deques?"
+// What we propose: one shared count of queued tasks, changed under one 'sleep' mutex, and a
+//   condition variable on it. Every submit increments it and notifies.
+//
+// FOLLOW-UP 4: "When is everything finished?" Not when the deques are empty — a running task may
+//   still submit more. Track `pending` = submitted but not finished; waitIdle() waits for 0.
+//
+// FOLLOW-UP 5: "Lock-free?" (explain) The Chase–Lev deque: the owner pushes and pops without
+//   locks; only stealing the last item needs a compare-and-swap. Solution 3 also shows waiting
+//   for a sub-task without blocking the worker.
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - deque: push_back / pop_back at one end, pop_front at the other — BASICS §10
@@ -294,7 +314,7 @@ void run() {
     cout << "Solution 2 OK: " << pool->steals << " tasks stolen\n";
     delete pool;
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same design with idiomatic C++, plus:

@@ -40,10 +40,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -105,16 +105,32 @@ int main() {
     for (int i = 0; i < 8; i++) threads[i].join();
     for (int k = 0; k < 4; k++) assert(shared.count("10.0.0." + to_string(k), 5000) == 4000);
     cout << "Solution 1 OK\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// FOLLOW-UP 1: "Read the time inside the counter, not from the caller."
+// Why they ask: if callers pass times, two threads can record out of order, and the oldest
+//   timestamp is no longer at the front of the deque.
+// What we propose: read the clock INSIDE the lock, so timestamps go into each deque in order.
+//   The clock is passed in as a function so the test can control time.
+//
+// FOLLOW-UP 2: "Count by browser, by country, by anything — not just IP."
+// What we propose: each request is a record of attributes; the counter keeps one map per
+//   attribute name (attribute -> value -> times). count("browser", "Chrome") works the same way.
+//
+// FOLLOW-UP 3: "Memory keeps growing with traffic and with IPs that never come back."
+// What we propose: drop expired timestamps whenever a value is touched, and remove a value
+//   entirely when its deque becomes empty. Solution 3 goes further: per-second buckets instead
+//   of one entry per request, and a background cleanup thread (whose shutdown is the tricky part).
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - deque<long long> as a sliding window: push_back new times, pop_front expired ones — BASICS §10
@@ -228,7 +244,7 @@ void run() {
     delete shared;
     cout << "Solution 2 OK\n";
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
@@ -245,9 +261,9 @@ void run() {
 //    wait_for, so the destructor never waits for a full cleanup interval — BASICS §5, §9
 
 namespace advanced {
-using fuller::Request;            // the same Request, fake clock as in Solution 2
-using fuller::fakeClock;
-using fuller::fakeNow;
+using followups::Request;            // the same Request, fake clock as in Solution 2
+using followups::fakeClock;
+using followups::fakeNow;
 
 class RequestCounter {
 public:

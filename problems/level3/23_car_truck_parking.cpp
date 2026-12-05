@@ -26,10 +26,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -122,16 +122,32 @@ int main() {
     for (int i = 0; i < 6; i++) drivers[i].join();
     assert(busyLot.freeSlots() == 20);          // everyone left: the lot is empty again
     cout << "Solution 1 OK\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// FOLLOW-UP 1: "If there's no space, don't fail straight away — wait up to T ms for a spot."
+// Why they ask: tests timed waiting with a condition variable.
+// What we propose: parkTruckWaiting(ms): wait_until a deadline for two adjacent free slots.
+//   leave() notifies, because any departure might create the space a waiter needs.
+//
+// FOLLOW-UP 2: "Five slots are free but a truck can't park. Why?"
+// What we propose: fragmentation — free slots that aren't side by side. Options: choose car
+//   slots that keep pairs free (best fit: park a car next to another car), or compact
+//   (move cars) when nobody is driving. The test below shows the problem.
+//
+// FOLLOW-UP 3: "Fair to trucks? Cars keep taking single slots, trucks wait forever."
+// What we propose (explain): once a truck is waiting, stop letting cars take slots that would
+//   complete a pair for it — or, once a truck has waited too long, reserve a pair for it so
+//   cars skip those slots (described in Solution 3's notes).
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - a vector<int> of slots where 0 = free and anything else = the ticket parked there
@@ -255,7 +271,7 @@ void run() {
     assert(busyLot.freeSlots() == 40);                      // everyone left: lot is empty again
     cout << "Solution 2 OK\n";
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,

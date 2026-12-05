@@ -31,10 +31,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -116,16 +116,37 @@ int main() {
     assert(cache.hits + cache.misses == 8 * 300);
     assert(diskReads == cache.misses);              // every miss read the disk exactly once
     cout << "Hits: " << cache.hits << ", misses: " << cache.misses << "\nSolution 1 OK\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// FOLLOW-UP 1: "In Solution 1, one slow disk read blocks every other thread, even for pages
+//   already in memory. Fix that."
+// What we propose: release the lock during the disk read. Take it again afterwards to insert
+//   the page.
+//
+// FOLLOW-UP 2: "Now two threads miss the same page at the same time. Do they both read it?"
+// Why they ask: that's the bug follow-up 1 creates — duplicate disk reads, and possibly two
+//   copies of one page.
+// What we propose: a placeholder. The first thread inserts the page marked `loading` before
+//   unlocking; others find the placeholder and wait on a condition variable until it's filled.
+//
+// FOLLOW-UP 3: "Pages can be modified. When is the change written to disk?"
+// What we propose: write-through (write the disk immediately: simple, slow) or write-back (mark
+//   the page dirty, write it when it's evicted: fast, but a crash loses unwritten changes).
+//   Solution 3 shows write-back.
+//
+// FOLLOW-UP 4: "Can the cache evict a page someone is still using?"
+// What we propose (explain): pin counts — a page in use has pins > 0 and can't be evicted.
+//   Here read() returns a copy, so nothing needs pinning.
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - an LRU list + map of list positions, same idea as the LRU cache (problem 13) — BASICS §10
@@ -259,7 +280,7 @@ void run() {
     delete cache;
     delete disk;
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
@@ -274,8 +295,8 @@ void run() {
 //  - enum class for the three states
 
 namespace advanced {
-using fuller::Disk;            // the same Disk and page count as in Solution 2
-using fuller::NUM_PAGES;
+using followups::Disk;            // the same Disk and page count as in Solution 2
+using followups::NUM_PAGES;
 
 class WriteBackCache {
 public:

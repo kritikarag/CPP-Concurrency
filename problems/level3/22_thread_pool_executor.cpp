@@ -28,10 +28,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -100,16 +100,36 @@ int main() {
     }                                   // destructor waits for all 100 tasks
     assert(tasksDone == 100);
     cout << "Solution 1 OK: 100 tasks ran\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// The three follow-ups reported for this question are added to the plain pool one at a time,
+// each marked FOLLOW-UP in the code:
+//
+// FOLLOW-UP 1: "A task throws an exception. What happens?"
+// Why they ask: an exception escaping a thread's function calls terminate() and kills the
+//   whole program — and in Solution 1 it would also silently lose that worker.
+// What we propose: catch it in the worker loop, record it (here: an error list), keep the
+//   worker alive. Solution 3 hands the exception back to the caller through a future.
+//
+// FOLLOW-UP 2: "Add a timeout: a task that runs too long should be stopped."
+// Why they ask: to see whether you know a running thread can't be killed safely in C++.
+// What we propose: cooperative cancellation — the task gets a flag it checks now and then, and
+//   a watchdog sets it when the time is up. The task stops itself at a safe point.
+//
+// FOLLOW-UP 3: "Reclaim idle threads."
+// What we propose: a worker that has had nothing to do for `idleTimeout` exits (wait_for in its
+//   loop), and submit() starts a new worker if all are busy, up to a maximum (Solution 3's
+//   Executor shows it).
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - try / catch to stop a throwing task from killing its worker — BASICS §11
@@ -217,7 +237,7 @@ void run() {
     assert(completed == 21 && errors.size() == 1 && stoppedEarly);
     cout << "Solution 2 OK: exception caught (" << errors[0] << "), long task cancelled\n";
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,

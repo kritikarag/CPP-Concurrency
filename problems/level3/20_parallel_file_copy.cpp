@@ -23,10 +23,10 @@ using namespace std;
 
 // =====================================================================================
 // SOLUTION 1 — the simplest version. Read this first.
-// Plain code, one mutex, nothing fancy. Solution 2 adds what a fuller answer needs.
+// Plain code, one mutex, nothing fancy. Solution 2 adds the follow-ups an interviewer asks next.
 // =====================================================================================
 
-namespace fuller { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -74,16 +74,40 @@ int main() {
 
     assert(target == source);
     cout << "Copied " << totalChunks << " chunks with 4 threads\nSolution 1 OK\n";
-    fuller::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the fuller version: what Solution 1 leaves out, done properly.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
 // Read after Solution 1.
 // =====================================================================================
 
-namespace fuller {
+// FOLLOW-UP 1: "Copy a real file, not a string."
+// Why they ask: real files have ONE shared position for read()/write(); threads using it would
+//   jump around each other.
+// What we propose: positional I/O — pread/pwrite take the offset as an argument, so every
+//   worker reads and writes its own chunk at its own offset with no shared position at all.
+//
+// FOLLOW-UP 2: "How do you know each chunk arrived intact?"
+// What we propose: after writing a chunk, read it back and compare. If it differs, rewrite it.
+//
+// FOLLOW-UP 3: "A write fails or a chunk is corrupt. Retry, but not forever."
+// What we propose: up to 3 attempts per chunk; if all fail, mark the whole copy as failed
+//   (and say so), rather than leave a silently broken file.
+//
+// FOLLOW-UP 4: "The machine crashes halfway. Resume instead of starting over?"
+// What we propose (explain): record finished chunk numbers in a small side file; on restart,
+//   skip those. Write to "target.tmp" and rename it at the end, so a half-copied file never
+//   looks complete.
+//
+// FOLLOW-UP 5: "How many threads, how big a chunk?"
+// What we propose (explain): measure. One spinning disk gains little from many threads (the
+//   head moves back and forth); SSDs and network storage gain a lot. Chunks of about 1 MB keep
+//   the per-chunk overhead small.
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - open / pread / pwrite / lseek / ftruncate (Linux system calls) — BASICS §12
@@ -188,7 +212,7 @@ void run() {
     assert(filesEqual(src, dst));
     cout << "Copied " << copier.chunksCopied << " chunks with 4 threads\nSolution 2 OK\n";
 }
-}  // namespace fuller
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,

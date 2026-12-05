@@ -31,7 +31,7 @@ using namespace std;
 //  - cv.wait_for(lock, time): sleep for a while OR until a notify — BASICS §9
 //  - chrono::steady_clock and duration_cast, wrapped in nowMs() so the rest is plain numbers — BASICS §9
 
-namespace ownThread { void run(); }
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // Milliseconds since the program started: a plain number is easier to read than chrono types.
@@ -115,16 +115,34 @@ int main() {
     c.join();
     assert(runOrder.size() == 3 && runOrder[0] == 2 && runOrder[1] == 3 && runOrder[2] == 1);
     cout << "Solution 1 OK: order 2, 3, 1\n";
-    ownThread::run();
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — the same scheduler as a class that owns its thread and runs any function.
-// This is the shape interviewers usually expect for "design a scheduler". Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
 // =====================================================================================
 
-namespace ownThread {
+// FOLLOW-UP 1: "Callers shouldn't manage threads. Give me schedule(job, delay) and that's it."
+// Why they ask: Solution 1 needs main to start the consumer thread and run each task itself.
+// What we propose: a Scheduler class that starts its own background thread in the constructor
+//   and joins it in stop(). Tasks are function<void()>, so any code can be scheduled.
+//
+// FOLLOW-UP 2: "A new task is due EARLIER than the one the thread is sleeping for."
+// What we propose: schedule() notifies; the background thread wakes, looks at the top of the
+//   heap again and recomputes how long to sleep (wait_until the new earliest deadline).
+//
+// FOLLOW-UP 3: "A task takes 5 seconds. What happens to the tasks due meanwhile?"
+// What we propose: the task runs WITHOUT the lock, so schedule() never blocks behind it — but
+//   with one background thread, the next due task still waits. The real fix is to split the
+//   roles: one timer thread decides WHEN, and hands due tasks to a thread pool that runs them.
+//
+// FOLLOW-UP 4: "Shutdown." stop() sets a flag, notifies, and joins; tasks not yet due are
+//   dropped. (Solution 3 also keeps tasks with the same deadline in FIFO order.)
+
+namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - priority_queue with a custom comparator (earliest first) — BASICS §10
@@ -224,7 +242,7 @@ void run() {
     assert(order == "ABC");
     cout << "Solution 2 OK: order " << order << "\n";
 }
-}  // namespace ownThread
+}  // namespace followups
 
 // =====================================================================================
 // SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
