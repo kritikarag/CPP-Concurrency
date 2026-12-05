@@ -32,6 +32,14 @@
 #include <algorithm>
 #include <random>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <set>
+#include <deque>
+#include <list>
+#include <stdexcept>
 using namespace std;
 
 // =====================================================================================
@@ -45,6 +53,7 @@ using namespace std;
 //  - a queue of nodes that just became removable, processed until empty (cascading deletes)
 //  - every public method takes the same one mutex: simplest correct answer
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 struct Backup {
@@ -186,12 +195,262 @@ int main() {
     assert(manager->isConsistent());
     delete manager;
     cout << "Solution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Recovery-chain lookups happen all the time; changes are rare. Can lookups run
+//   in parallel?"
+// Why they ask: with one mutex, two lookups block each other even though neither changes
+//   anything.
+// What we propose: a reader–writer lock — lookups take it shared, add/expire/delete take it
+//   exclusive. Interviews often say "no std::shared_mutex", so we use our own small one
+//   (problem 9's writer-preferring lock, so a stream of lookups can't starve expiry).
+//
+// FOLLOW-UP 2: "Delete a specific backup on request. What if other backups depend on it?"
+// Why they ask: deleting a parent breaks every recovery chain through it.
+// What we propose: deleteBackup(id, cascade). Without cascade it refuses (returns false) while
+//   any backup depends on it. With cascade it deletes the backup AND everything that depends on
+//   it. To find dependants we now store each backup's list of children, not just a count.
+//
+// FOLLOW-UP 3: "Run expiry automatically every few seconds."
+// What we propose: a background thread that wakes on a timer and calls expireBackups. It sleeps
+//   on a condition variable with wait_for, so stop() can wake it at once instead of waiting out
+//   the timer. stop() sets the flag, notifies, then joins.
+// ---------------------------------------------------------------------------------------
+class ReadWriteLock {               // writer-preferring, as in problem 9
+    mutex m;
+    condition_variable cv;
+    int readers = 0;
+    int waitingWriters = 0;
+    bool writing = false;
+public:
+    void readLock() {
+        unique_lock<mutex> lock(m);
+        while (writing || waitingWriters > 0) cv.wait(lock);
+        readers++;
+    }
+    void readUnlock() {
+        lock_guard<mutex> lock(m);
+        readers--;
+        if (readers == 0) cv.notify_all();
+    }
+    void writeLock() {
+        unique_lock<mutex> lock(m);
+        waitingWriters++;
+        while (writing || readers > 0) cv.wait(lock);
+        waitingWriters--;
+        writing = true;
+    }
+    void writeUnlock() {
+        lock_guard<mutex> lock(m);
+        writing = false;
+        cv.notify_all();
+    }
+};
+
+struct Backup2 {
+    long long endTime;
+    long long retention;
+    int parent;                     // -1 for a full backup
+    vector<int> children;           // follow-up 2: who depends on me
+};
+
+class BackupManager2 {
+    ReadWriteLock rw;
+    map<int, Backup2> backups;
+    atomic<long long>* clock;
+    // background expiry (follow-up 3)
+    thread expirer;
+    mutex timerMutex;
+    condition_variable timerCv;
+    bool stopping = false;
+
+    bool isExpired(Backup2& b, long long now) { return b.endTime + b.retention <= now; }
+
+    void eraseFromParent(int id) {          // call with the write lock held
+        int parent = backups[id].parent;
+        if (parent == -1) return;
+        vector<int>& siblings = backups[parent].children;
+        for (int i = 0; i < (int)siblings.size(); i++) {
+            if (siblings[i] == id) {
+                siblings.erase(siblings.begin() + i);
+                break;
+            }
+        }
+    }
+
+    void deleteTree(int id, vector<int>& removed) {   // id and everything below it
+        vector<int> kids = backups[id].children;
+        for (int i = 0; i < (int)kids.size(); i++) deleteTree(kids[i], removed);
+        eraseFromParent(id);
+        backups.erase(id);
+        removed.push_back(id);
+    }
+
+    void expirerLoop(int intervalMs) {
+        unique_lock<mutex> lock(timerMutex);
+        while (!stopping) {
+            timerCv.wait_for(lock, chrono::milliseconds(intervalMs));   // wakes early on stop()
+            if (stopping) break;
+            lock.unlock();
+            expireBackups(clock->load());
+            lock.lock();
+        }
+    }
+
+public:
+    BackupManager2(atomic<long long>* clock) { this->clock = clock; }
+
+    bool addBackup(int id, long long endTime, long long retention) {
+        rw.writeLock();
+        bool ok = backups.count(id) == 0;
+        if (ok) {
+            Backup2 b;
+            b.endTime = endTime;
+            b.retention = retention;
+            b.parent = -1;
+            backups[id] = b;
+        }
+        rw.writeUnlock();
+        return ok;
+    }
+
+    bool addDependency(int child, int parent) {
+        rw.writeLock();
+        bool ok = child != parent && backups.count(child) && backups.count(parent)
+                  && backups[child].parent == -1;
+        for (int cur = parent; ok && cur != -1; cur = backups[cur].parent) {
+            if (cur == child) ok = false;                   // would create a loop
+        }
+        if (ok) {
+            backups[child].parent = parent;
+            backups[parent].children.push_back(child);
+        }
+        rw.writeUnlock();
+        return ok;
+    }
+
+    vector<int> findRecoveryChain(int id) {                 // follow-up 1: a SHARED lock
+        rw.readLock();
+        vector<int> chain;
+        if (backups.count(id)) {
+            for (int cur = id; cur != -1; cur = backups.at(cur).parent) chain.push_back(cur);
+            reverse(chain.begin(), chain.end());
+        }
+        rw.readUnlock();
+        return chain;
+    }
+
+    // Follow-up 2. Returns the deleted ids (empty if refused or not found).
+    vector<int> deleteBackup(int id, bool cascade) {
+        rw.writeLock();
+        vector<int> removed;
+        if (backups.count(id) && (cascade || backups[id].children.empty())) deleteTree(id, removed);
+        rw.writeUnlock();
+        sort(removed.begin(), removed.end());
+        return removed;
+    }
+
+    vector<int> expireBackups(long long now) {               // as in Solution 1, children lists
+        rw.writeLock();
+        vector<int> removed;
+        bool changed = true;
+        while (changed) {                                    // repeat: deleting may free parents
+            changed = false;
+            for (map<int, Backup2>::iterator it = backups.begin(); it != backups.end(); it++) {
+                if (isExpired(it->second, now) && it->second.children.empty()) {
+                    int id = it->first;
+                    eraseFromParent(id);
+                    backups.erase(id);
+                    removed.push_back(id);
+                    changed = true;
+                    break;                                   // the map changed: start the scan again
+                }
+            }
+        }
+        rw.writeUnlock();
+        sort(removed.begin(), removed.end());
+        return removed;
+    }
+
+    void startExpirer(int intervalMs) {                      // follow-up 3
+        expirer = thread(&BackupManager2::expirerLoop, this, intervalMs);
+    }
+
+    void stop() {
+        {
+            lock_guard<mutex> lock(timerMutex);
+            stopping = true;
+        }
+        timerCv.notify_all();
+        if (expirer.joinable()) expirer.join();
+    }
+
+    int count() {
+        rw.readLock();
+        int n = backups.size();
+        rw.readUnlock();
+        return n;
+    }
+};
+
+atomic<long long> fakeClock(0);
+long long nowMsForTest() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+BackupManager2* mgr;
+atomic<bool> stopReaders(false);
+
+void lookupLoop() {
+    while (!stopReaders) {
+        vector<int> chain = mgr->findRecoveryChain(3);
+        assert(chain.empty() || (chain.size() == 3 && chain[0] == 1));
+    }
+}
+
+void run() {
+    mgr = new BackupManager2(&fakeClock);
+    assert(mgr->addBackup(1, 0, 100) && mgr->addBackup(2, 0, 100) && mgr->addBackup(3, 0, 100));
+    assert(mgr->addBackup(4, 0, 10000));
+    assert(mgr->addDependency(2, 1) && mgr->addDependency(3, 2));
+
+    assert(mgr->deleteBackup(2, false).empty());                       // 3 depends on 2: refused
+    vector<thread> readers;
+    for (int i = 0; i < 3; i++) readers.push_back(thread(lookupLoop));   // lookups run together
+
+    mgr->startExpirer(5);
+    fakeClock = 500;                                                    // 1, 2, 3 are now expired
+    while (mgr->count() > 1) this_thread::sleep_for(chrono::milliseconds(2));
+    assert(mgr->findRecoveryChain(3).empty());
+    stopReaders = true;
+    for (int i = 0; i < 3; i++) readers[i].join();
+
+    long long before = nowMsForTest();
+    mgr->stop();                                                        // must not wait out a long timer
+    assert(nowMsForTest() - before < 50);
+
+    assert(mgr->addBackup(10, 0, 9999) && mgr->addBackup(11, 0, 9999) && mgr->addBackup(12, 0, 9999));
+    assert(mgr->addDependency(11, 10) && mgr->addDependency(12, 11));
+    assert((mgr->deleteBackup(10, true) == vector<int>{10, 11, 12}));     // cascade
+    delete mgr;
+    cout << "Solution 2 OK: shared lookups, refuse/cascade delete, background expiry stops at once\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -321,7 +580,7 @@ void run() {
     done = true;
     for (auto& t : others) t.join();
     assert(b.isConsistent());
-    std::cout << "Peak readers inside findRecoveryChain at once: " << b.peakReaders << "\nSolution 2 OK\n";
+    std::cout << "Peak readers inside findRecoveryChain at once: " << b.peakReaders << "\nSolution 3 OK\n";
 }
 }  // namespace advanced
 

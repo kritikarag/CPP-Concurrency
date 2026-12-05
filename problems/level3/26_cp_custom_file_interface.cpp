@@ -31,6 +31,11 @@
 #include <cstring>
 #include <algorithm>
 #include <cassert>
+#include <functional>
+#include <map>
+#include <set>
+#include <list>
+#include <stdexcept>
 using namespace std;
 
 // =====================================================================================
@@ -44,6 +49,7 @@ using namespace std;
 //  - a bounded queue whose push/pop return false once the copy has failed, so threads can stop — BASICS §5
 //  - thread(readerLoop, &src, &queue, bufSize): passing pointers to a thread function — BASICS §8
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // The interface from the interview.
@@ -214,12 +220,186 @@ int main() {
     SlowFile badSrc(data, 4096, 1, 5), dst4("", 3000, 1);
     assert(!copyPipelined(badSrc, dst4, 8192, 2));
     cout << "Read and write errors stop both threads\nSolution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "read() or write() fails now and then (a flaky network disk). Retry."
+// Why they ask: Solution 1 gives up on the first -1. Real I/O has temporary errors.
+// What we propose: retry the failed call a few times with a short, growing pause. Because the
+//   File interface has no seek, a failed read loses nothing (the position didn't move), and a
+//   failed write is simply re-tried with the same bytes.
+//
+// FOLLOW-UP 2: "How do you know the copy is correct?"
+// What we propose: a checksum. The reader computes it over every chunk it read; the writer over
+//   every chunk it wrote. If they differ at the end, the copy is corrupt. (FNV-1a here: cheap,
+//   good enough to catch mistakes; use SHA-256 against deliberate tampering.)
+//
+// FOLLOW-UP 3: "The user presses Ctrl-C. Stop the copy cleanly."
+// What we propose: a cancel flag both threads check between chunks. On cancel, the queue is
+//   failed (Solution 1's fail() wakes both sides) and copy returns 'cancelled'.
+//
+// FOLLOW-UP 4: "Can several threads write at once to go faster?"
+// What we propose (explain): not with this interface — read() and write() use a hidden current
+//   position, so two writers would interleave bytes. You'd need positional I/O
+//   (pread/pwrite with an offset); then N threads can copy different chunks at once. That's
+//   problem 20.
+// ---------------------------------------------------------------------------------------
+class FlakyFile : public File {    // fails every `failEvery`-th call, temporarily
+    SlowFile inner;
+    int calls;
+    int failEvery;
+public:
+    FlakyFile(string initial, int failEvery) : inner(initial, 4096, 0) {
+        calls = 0;
+        this->failEvery = failEvery;
+    }
+    int read(char* buf, int n) override {
+        calls++;
+        if (calls % failEvery == 0) return -1;
+        return inner.read(buf, n);
+    }
+    int write(const char* buf, int n) override {
+        calls++;
+        if (calls % failEvery == 0) return -1;
+        return inner.write(buf, n);
+    }
+    string contents() { return inner.contents(); }
+};
+
+const int OK = 0, FAILED_IO = 1, CORRUPT = 2, CANCELLED = 3;
+
+unsigned int checksum(unsigned int hash, const string& chunk) {   // FNV-1a, continued chunk by chunk
+    for (int i = 0; i < (int)chunk.size(); i++) {
+        hash ^= (unsigned char)chunk[i];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+int readWithRetry(File& f, char* buf, int n, int retries) {       // follow-up 1
+    for (int attempt = 0; ; attempt++) {
+        int got = f.read(buf, n);
+        if (got >= 0 || attempt == retries) return got;
+        this_thread::sleep_for(chrono::microseconds(100 << attempt));
+    }
+}
+
+bool writeAllWithRetry(File& f, const char* buf, int n, int retries) {
+    int done = 0;
+    int failuresInARow = 0;
+    while (done < n) {
+        int written = f.write(buf + done, n - done);
+        if (written > 0) {
+            done += written;
+            failuresInARow = 0;
+        } else {
+            if (failuresInARow == retries) return false;
+            this_thread::sleep_for(chrono::microseconds(100 << failuresInARow));
+            failuresInARow++;
+        }
+    }
+    return true;
+}
+
+struct CopyJob {                    // what the reader thread needs
+    File* src;
+    ChunkQueue* queue;
+    int bufSize;
+    int retries;
+    atomic<bool>* cancel;
+    unsigned int readHash;
+};
+
+void reader2(CopyJob* job) {
+    vector<char> buf(job->bufSize);
+    while (true) {
+        if (*job->cancel) {                                       // follow-up 3
+            job->queue->fail();
+            return;
+        }
+        int n = readWithRetry(*job->src, buf.data(), job->bufSize, job->retries);
+        if (n < 0) { job->queue->fail(); return; }
+        if (n == 0) { job->queue->finish(); return; }
+        string chunk(buf.data(), n);
+        job->readHash = checksum(job->readHash, chunk);
+        if (!job->queue->push(chunk)) return;
+    }
+}
+
+int copyRobust(File& src, File& dst, int bufSize, int retries, atomic<bool>& cancel) {
+    ChunkQueue q(4);
+    CopyJob job;
+    job.src = &src;
+    job.queue = &q;
+    job.bufSize = bufSize;
+    job.retries = retries;
+    job.cancel = &cancel;
+    job.readHash = 2166136261u;
+    thread reader(reader2, &job);
+
+    unsigned int writeHash = 2166136261u;
+    bool writeFailed = false;
+    string chunk;
+    while (q.pop(chunk)) {
+        if (cancel) { q.fail(); break; }
+        if (!writeAllWithRetry(dst, chunk.data(), chunk.size(), retries)) {
+            writeFailed = true;
+            q.fail();
+            break;
+        }
+        writeHash = checksum(writeHash, chunk);
+    }
+    reader.join();                                                // job.readHash is final now
+    if (cancel) return CANCELLED;
+    if (writeFailed || q.hasFailed()) return FAILED_IO;
+    if (job.readHash != writeHash) return CORRUPT;                // follow-up 2
+    return OK;
+}
+
+SlowFile* slowSrc;
+SlowFile* slowDst;
+atomic<bool> userCancel(false);
+int cancelledResult = OK;
+void copyInBackground() { cancelledResult = copyRobust(*slowSrc, *slowDst, 1024, 3, userCancel); }
+
+void run() {
+    string data = makeData(100 * 1024);
+    atomic<bool> cancel(false);
+
+    FlakyFile src(data, 5), dst("", 7);                           // both sides fail regularly
+    assert(copyRobust(src, dst, 8192, 3, cancel) == OK);          // retries hide the failures
+    assert(dst.contents() == data);
+
+    FlakyFile src2(data, 5), dst2("", 7);
+    assert(copyRobust(src2, dst2, 8192, 0, cancel) == FAILED_IO); // no retries: the first error ends it
+
+    slowSrc = new SlowFile(data, 1024, 1);
+    slowDst = new SlowFile("", 1024, 1);
+    thread copier(copyInBackground);
+    this_thread::sleep_for(chrono::milliseconds(20));
+    userCancel = true;                                            // the user presses Ctrl-C
+    copier.join();
+    assert(cancelledResult == CANCELLED);
+    delete slowSrc;
+    delete slowDst;
+    cout << "Solution 2 OK: retries survive flaky I/O, checksums match, cancel stops both threads\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -296,7 +476,7 @@ void run() {
     assert(!copyWithBufferPool(badSrc, d3, 3, 8192));
     SlowFile empty("", 4096, 1), d4("", 3000, 1);
     assert(copyWithBufferPool(empty, d4, 3, 8192) && d4.contents().empty());
-    std::cout << "Solution 2 OK\n";
+    std::cout << "Solution 3 OK\n";
 }
 }  // namespace advanced
 

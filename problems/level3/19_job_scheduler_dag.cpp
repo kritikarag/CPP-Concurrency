@@ -21,6 +21,12 @@
 #include <queue>
 #include <algorithm>
 #include <cassert>
+#include <map>
+#include <set>
+#include <deque>
+#include <list>
+#include <random>
+#include <stdexcept>
 using namespace std;
 
 // =====================================================================================
@@ -32,6 +38,7 @@ using namespace std;
 //  - vector<function<void()>> to store jobs — BASICS §7
 //  - Kahn's topological sort, run by several worker threads
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // Jobs are numbered 0..n-1. dependsOn(a, b) means "a can only start after b finishes".
@@ -189,12 +196,179 @@ int main() {
     assert(!brokenRan);
     cout << "Cycle example: runAll returned false (only job A could run)\n";
     cout << "Solution 1 OK\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "A job fails. What happens to the jobs that depend on it?"
+// Why they ask: Solution 1 assumes every job succeeds. In a build, if 'test' fails you must
+//   not run 'package' or 'deploy' — but unrelated jobs ('docs') can still run.
+// What we propose: jobs return true/false. On failure, mark the job FAILED and mark every job
+//   that depends on it (directly or indirectly) SKIPPED. Skipped jobs count as finished, so the
+//   scheduler still knows when everything is over. (Alternative: stop everything on the first
+//   failure — set a flag that makes workers stop taking new jobs. Ask which they want.)
+//
+// FOLLOW-UP 2: "Some failures are temporary. Retry."
+// What we propose: each job has a retry budget. A failed run with retries left goes straight
+//   back into the ready queue; only when the budget is used up does follow-up 1 apply.
+//
+// FOLLOW-UP 3: "Several jobs are ready. Which first?"
+// Why they ask: order matters for total time. A job on the longest remaining chain (the
+//   'critical path') should start first, or it delays everything after it.
+// What we propose: a priority_queue of ready jobs instead of a FIFO queue. The priority here is
+//   given by the caller; a scheduler could compute it as the length of the longest chain below
+//   each job.
+// ---------------------------------------------------------------------------------------
+const int PENDING = 0, DONE = 1, FAILED = 2, SKIPPED = 3;
+
+class JobScheduler2 {
+    int n;
+    vector<function<bool()>> jobs;
+    vector<int> priority;
+    vector<int> retriesLeft;
+    vector<vector<int>> unlocks;            // unlocks[j]: jobs waiting on j
+    vector<int> remainingDeps;
+    priority_queue<pair<int, int>> ready;   // (priority, job): highest priority on top
+    int finished;                           // DONE + FAILED + SKIPPED
+    int running;
+    mutex m;
+    condition_variable cv;
+
+    void skipDependents(int job) {          // call with the lock held (follow-up 1)
+        for (int i = 0; i < (int)unlocks[job].size(); i++) {
+            int next = unlocks[job][i];
+            if (state[next] == PENDING) {
+                state[next] = SKIPPED;
+                finished++;
+                skipDependents(next);       // and everything below it
+            }
+        }
+    }
+
+    void worker() {
+        while (true) {
+            int job;
+            {
+                unique_lock<mutex> lock(m);
+                while (ready.empty() && running > 0) cv.wait(lock);
+                if (ready.empty()) {
+                    cv.notify_all();
+                    return;
+                }
+                job = ready.top().second;   // follow-up 3: highest priority first
+                ready.pop();
+                running++;
+                startOrder.push_back(job);
+            }
+
+            bool ok = jobs[job]();          // run it without the lock
+
+            {
+                lock_guard<mutex> lock(m);
+                running--;
+                if (ok) {
+                    state[job] = DONE;
+                    finished++;
+                    for (int i = 0; i < (int)unlocks[job].size(); i++) {
+                        int next = unlocks[job][i];
+                        remainingDeps[next]--;
+                        if (remainingDeps[next] == 0 && state[next] == PENDING) {
+                            ready.push(make_pair(priority[next], next));
+                        }
+                    }
+                } else if (retriesLeft[job] > 0) {          // follow-up 2
+                    retriesLeft[job]--;
+                    ready.push(make_pair(priority[job], job));
+                } else {
+                    state[job] = FAILED;
+                    finished++;
+                    skipDependents(job);
+                }
+            }
+            cv.notify_all();
+        }
+    }
+
+public:
+    vector<int> state;
+    vector<int> startOrder;                 // order jobs were started (for the test)
+
+    int addJob(function<bool()> job, int jobPriority, int retries) {
+        jobs.push_back(job);
+        priority.push_back(jobPriority);
+        retriesLeft.push_back(retries);
+        unlocks.push_back(vector<int>());
+        remainingDeps.push_back(0);
+        state.push_back(PENDING);
+        return jobs.size() - 1;
+    }
+
+    void dependsOn(int job, int dependency) {
+        unlocks[dependency].push_back(job);
+        remainingDeps[job]++;
+    }
+
+    void runAll(int numWorkers) {
+        n = jobs.size();
+        finished = 0;
+        running = 0;
+        for (int i = 0; i < n; i++) {
+            if (remainingDeps[i] == 0) ready.push(make_pair(priority[i], i));
+        }
+        vector<thread> workers;
+        for (int i = 0; i < numWorkers; i++) workers.push_back(thread(&JobScheduler2::worker, this));
+        for (int i = 0; i < numWorkers; i++) workers[i].join();
+    }
+};
+
+atomic<int> flakyCalls(0);
+bool succeed() { return true; }
+bool fail() { return false; }
+bool flaky() { return ++flakyCalls >= 3; }      // fails twice, then works
+
+void run() {
+    JobScheduler2 s;
+    int build = s.addJob(succeed, 0, 0);
+    int test = s.addJob(fail, 0, 1);            // fails even after 1 retry
+    int lint = s.addJob(flaky, 0, 2);           // succeeds on the 3rd try
+    int package = s.addJob(succeed, 0, 0);
+    int deploy = s.addJob(succeed, 0, 0);
+    int docs = s.addJob(succeed, 0, 0);
+    s.dependsOn(test, build);
+    s.dependsOn(lint, build);
+    s.dependsOn(package, test);
+    s.dependsOn(package, lint);
+    s.dependsOn(deploy, package);
+    s.runAll(3);
+    assert(s.state[build] == DONE && s.state[lint] == DONE && s.state[docs] == DONE);
+    assert(s.state[test] == FAILED);
+    assert(s.state[package] == SKIPPED && s.state[deploy] == SKIPPED);
+    assert(flakyCalls == 3);
+
+    // Priority: with ONE worker, ready jobs start strictly by priority.
+    JobScheduler2 p;
+    int low = p.addJob(succeed, 1, 0);
+    int high = p.addJob(succeed, 9, 0);
+    int mid = p.addJob(succeed, 5, 0);
+    p.runAll(1);
+    assert(p.startOrder[0] == high && p.startOrder[1] == mid && p.startOrder[2] == low);
+    cout << "Solution 2 OK: failure skips dependents, retries work, highest priority starts first\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -271,6 +445,6 @@ void run() {
     DagScheduler cyc; int a = cyc.add([] {}), b = cyc.add([] {}), c = cyc.add([] {});
     cyc.depends(b, a); cyc.depends(c, b); cyc.depends(b, c);         // a -> b <-> c
     assert(!cyc.run(2));
-    std::cout << "Cycle detected\nSolution 2 OK\n";
+    std::cout << "Cycle detected\nSolution 3 OK\n";
 }
 }  // namespace advanced

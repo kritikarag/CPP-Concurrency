@@ -32,6 +32,13 @@
 #include <chrono>
 #include <stdexcept>
 #include <cassert>
+#include <string>
+#include <map>
+#include <set>
+#include <deque>
+#include <list>
+#include <random>
+#include <algorithm>
 using namespace std;
 
 // =====================================================================================
@@ -43,6 +50,7 @@ using namespace std;
 //  - a semaphore built from a mutex and a CV — BASICS §16
 //  - back-pressure: the caller waits instead of the queue growing — GLOSSARY
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 class Semaphore {
@@ -140,17 +148,236 @@ int main() {
     assert(done == 500);
     assert(maxSeen <= 6);                           // our count lags the real one, never leads it
     cout << "Solution 1 OK: at most " << maxSeen << " tasks in flight (limit 6)\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Adds:
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "Blocking the caller forever isn't OK for a web server. Give up after a timeout."
+// Why they ask: a request handler can't wait forever for a free slot.
+// What we propose: trySubmitFor(task, ms): a semaphore acquire with a deadline. If no permit is
+//   free by then, reject (return false) — the server answers "busy, try later".
+//
+// FOLLOW-UP 2: "Other ways to handle a full pool?" (rejection policies)
+// What we propose: say the options and their trade-offs —
+//   block the caller (Solution 1) · reject after a timeout (follow-up 1) ·
+//   CALLER-RUNS: run the task on the caller's own thread, which naturally slows the producer
+//   down (implemented below as submitOrRunHere) · drop the oldest queued task.
+//
+// FOLLOW-UP 3: "Only 2 tasks may use the database at once, though the pool has 6 threads."
+// Why they ask: the pool size limits CPU work; a shared resource needs its own limit.
+// What we propose: a second semaphore with 2 permits, taken only by tasks marked as DB tasks,
+//   around the task itself. Note the cost: a DB task waiting for a DB permit still occupies a
+//   worker thread. If most tasks are DB tasks, give them their own small pool instead
+//   (the "bulkhead" pattern), so other work isn't stuck behind them.
+//
+// FOLLOW-UP 4: "Shut down NOW — don't run the queued tasks."
+// What we propose: shutdownNow() empties the queue (returning how many tasks were dropped,
+//   and giving their permits back), then stops the workers. The normal destructor still drains.
+// ---------------------------------------------------------------------------------------
+typedef chrono::steady_clock Clock;
+
+class TimedSemaphore {
+    int permits;
+    mutex m;
+    condition_variable cv;
+public:
+    TimedSemaphore(int n) { permits = n; }
+    void acquire() {
+        unique_lock<mutex> lock(m);
+        while (permits == 0) cv.wait(lock);
+        permits--;
+    }
+    bool tryAcquireFor(int timeoutMs) {
+        unique_lock<mutex> lock(m);
+        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+        while (permits == 0) {
+            if (cv.wait_until(lock, deadline) == cv_status::timeout && permits == 0) return false;
+        }
+        permits--;
+        return true;
+    }
+    bool tryAcquire() {
+        lock_guard<mutex> lock(m);
+        if (permits == 0) return false;
+        permits--;
+        return true;
+    }
+    void release() {
+        lock_guard<mutex> lock(m);
+        permits++;
+        cv.notify_one();
+    }
+};
+
+struct PoolTask {
+    function<void()> work;
+    bool usesDatabase;
+};
+
+class Pool2 {
+    TimedSemaphore slots;               // tasks in flight (queued + running)
+    TimedSemaphore dbPermits;           // follow-up 3
+    queue<PoolTask> tasks;
+    bool stopping = false;
+    mutex m;
+    condition_variable cv;
+    vector<thread> workers;
+
+    void workerLoop() {
+        while (true) {
+            PoolTask task;
+            {
+                unique_lock<mutex> lock(m);
+                while (tasks.empty() && !stopping) cv.wait(lock);
+                if (tasks.empty()) return;
+                task = tasks.front();
+                tasks.pop();
+            }
+            if (task.usesDatabase) dbPermits.acquire();
+            try {
+                task.work();
+            } catch (...) {
+                // a failing task must not kill the worker or leak permits
+            }
+            if (task.usesDatabase) dbPermits.release();
+            slots.release();
+        }
+    }
+
+    void enqueue(PoolTask task) {
+        lock_guard<mutex> lock(m);
+        tasks.push(task);
+        cv.notify_one();
+    }
+
+public:
+    Pool2(int threads, int maxInFlight, int dbLimit) : slots(maxInFlight), dbPermits(dbLimit) {
+        for (int i = 0; i < threads; i++) workers.push_back(thread(&Pool2::workerLoop, this));
+    }
+
+    bool trySubmitFor(function<void()> work, bool usesDatabase, int timeoutMs) {   // follow-up 1
+        if (!slots.tryAcquireFor(timeoutMs)) return false;
+        PoolTask t;
+        t.work = work;
+        t.usesDatabase = usesDatabase;
+        enqueue(t);
+        return true;
+    }
+
+    // Follow-up 2, caller-runs: if the pool is full, run the task right here.
+    // Returns true if it ran on the caller's thread.
+    bool submitOrRunHere(function<void()> work) {
+        if (slots.tryAcquire()) {
+            PoolTask t;
+            t.work = work;
+            t.usesDatabase = false;
+            enqueue(t);
+            return false;
+        }
+        work();                         // the caller does the work, so it can't submit more meanwhile
+        return true;
+    }
+
+    int shutdownNow() {                 // follow-up 4: drop queued tasks, stop workers
+        int dropped = 0;
+        {
+            lock_guard<mutex> lock(m);
+            while (!tasks.empty()) {
+                tasks.pop();
+                dropped++;
+                slots.release();
+            }
+            stopping = true;
+        }
+        cv.notify_all();
+        for (int i = 0; i < (int)workers.size(); i++) workers[i].join();
+        workers.clear();
+        return dropped;
+    }
+
+    ~Pool2() {                          // normal shutdown: finish what's queued
+        {
+            lock_guard<mutex> lock(m);
+            stopping = true;
+        }
+        cv.notify_all();
+        for (int i = 0; i < (int)workers.size(); i++) workers[i].join();
+    }
+};
+
+mutex statsMutex;
+int dbNow = 0, dbMax = 0, tasksRan = 0;
+
+void dbTask() {
+    {
+        lock_guard<mutex> lock(statsMutex);
+        dbNow++;
+        if (dbNow > dbMax) dbMax = dbNow;
+    }
+    this_thread::sleep_for(chrono::microseconds(300));
+    lock_guard<mutex> lock(statsMutex);
+    dbNow--;
+    tasksRan++;
+}
+
+void slowTask() {
+    this_thread::sleep_for(chrono::milliseconds(20));
+    lock_guard<mutex> lock(statsMutex);
+    tasksRan++;
+}
+
+void quickTask() {
+    lock_guard<mutex> lock(statsMutex);
+    tasksRan++;
+}
+
+void run() {
+    int accepted = 0;
+    {
+        Pool2 pool(6, 8, 2);
+        for (int i = 0; i < 200; i++) {
+            if (pool.trySubmitFor(dbTask, true, 1000)) accepted++;
+        }
+    }                                                   // destructor drains the queue
+    assert(accepted == 200 && tasksRan == 200);
+    assert(dbMax <= 2);                                 // never more than 2 DB tasks at once
+
+    {
+        Pool2 pool(1, 1, 1);
+        assert(pool.trySubmitFor(slowTask, false, 10)); // takes the only slot for 20 ms
+        assert(!pool.trySubmitFor(quickTask, false, 5));    // full: rejected after 5 ms
+        assert(pool.submitOrRunHere(quickTask));        // full: ran on THIS thread instead
+    }
+
+    {
+        Pool2 pool(1, 10, 1);
+        for (int i = 0; i < 6; i++) pool.trySubmitFor(slowTask, false, 10);
+        this_thread::sleep_for(chrono::milliseconds(5));  // the worker is busy with the first one
+        int dropped = pool.shutdownNow();
+        assert(dropped >= 4);                           // the queued ones never ran
+    }
+    cout << "Solution 2 OK: DB limit held at " << dbMax << ", timeouts reject, caller-runs, shutdownNow drops\n";
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Adds:
 //  - trySubmitFor(task, timeout): a timed acquire, so callers can reject work instead of
 //    waiting forever (return false -> e.g. HTTP 503 "try later");
 //  - per-resource limits: tasks tagged "db" also take a permit from a second semaphore, so at
 //    most dbLimit of them run at once although the pool has more threads;
 //  - RAII permit guard, so the permit is returned even if the task throws.
-// Read after Solution 1.
+// Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -240,7 +467,7 @@ void run() {
     }
     assert(ran == accepted);
     assert(dbMax <= 2);
-    std::cout << "Solution 2 OK: " << accepted << " tasks ran, never more than " << dbMax
+    std::cout << "Solution 3 OK: " << accepted << " tasks ran, never more than " << dbMax
               << " DB tasks at once (limit 2)\n";
 }
 // Discuss: rejection policies — block the caller (Solution 1), fail fast or after a timeout

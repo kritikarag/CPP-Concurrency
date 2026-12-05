@@ -12,6 +12,16 @@
 #include <list>
 #include <optional>
 #include <cassert>
+#include <string>
+#include <chrono>
+#include <map>
+#include <set>
+#include <deque>
+#include <queue>
+#include <random>
+#include <stdexcept>
+#include <algorithm>
+#include <condition_variable>
 using namespace std;
 
 // =====================================================================================
@@ -23,6 +33,7 @@ using namespace std;
 //  - vector<mutex>: one lock per bucket (mutexes can't be copied, so the vector is sized once in the constructor and never resized)
 //  - pair and list — BASICS §10
 
+namespace followups { void run(); }
 namespace advanced { void run(); }
 
 // Simple version: a fixed number of buckets, and EACH BUCKET HAS ITS OWN LOCK.
@@ -95,12 +106,159 @@ int main() {
     for (int i = 0; i < 8; i++) threads[i].join();
     assert(table.totalSize() == 40000);
     cout << "Solution 1 OK: 40000 keys, all present\n";
+    followups::run();
     advanced::run();
 }
 
 // =====================================================================================
-// SOLUTION 2 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
-// templates, std::optional) plus extra variants and follow-ups. Read after Solution 1.
+// SOLUTION 2 — the follow-ups. Solution 1 again, extended with the questions an interviewer
+// asks next. Each FOLLOW-UP block says what is asked, why it matters, and what we propose.
+// Read after Solution 1.
+// =====================================================================================
+
+namespace followups {
+
+// ---------------------------------------------------------------------------------------
+// FOLLOW-UP 1: "The map gets full. Grow it."
+// Why they ask: with a fixed 64 buckets, a million keys means long lists in every bucket.
+//   Growing (rehashing) touches EVERY bucket, so it must not run while anyone else is inside.
+// What we propose: count the keys; when there are more than 2 per bucket on average, double
+//   the bucket count. resize() takes ALL the locks, always in index order (so two threads
+//   resizing at once can't deadlock), then re-checks that a resize is still needed — another
+//   thread may have done it while we waited — and moves every entry to its new bucket.
+//
+// FOLLOW-UP 2: "One lock per bucket means millions of locks. Use fewer."
+// What we propose: lock STRIPING: a fixed set of 16 locks; bucket b is protected by lock
+//   b % 16. The trick that keeps this correct while the table grows: the lock is chosen from
+//   the KEY (key % 16), and the bucket count is always a multiple of 16, so a key's bucket
+//   (key % bucketCount) always falls under the same lock (key % 16) no matter the table size.
+//
+// FOLLOW-UP 3: "Add remove()."
+// What we propose: same as get/put — lock the key's stripe, find the entry, erase it.
+//
+// FOLLOW-UP 4: "Mostly reads. Can readers share?"
+// What we propose (explain): give each stripe a reader–writer lock so get() calls on the same
+//   stripe run together (problem 9). Only worth it if gets are slow or very frequent.
+// ---------------------------------------------------------------------------------------
+const int NUM_LOCKS = 16;
+
+class GrowingMap {
+    vector<list<pair<int, int>>> buckets;   // size is always a multiple of NUM_LOCKS
+    vector<mutex> locks;                    // locks[s] protects every bucket b with b % NUM_LOCKS == s
+    atomic<int> count;                      // number of keys (atomic: updated under different locks)
+
+    int positive(int key) { return key < 0 ? -key : key; }
+    int stripeFor(int key) { return positive(key) % NUM_LOCKS; }
+
+    void resize() {
+        for (int s = 0; s < NUM_LOCKS; s++) locks[s].lock();        // ALL locks, in order
+        if (count > 2 * (int)buckets.size()) {                     // still needed? (re-check)
+            vector<list<pair<int, int>>> bigger(buckets.size() * 2);
+            for (int b = 0; b < (int)buckets.size(); b++) {
+                for (list<pair<int, int>>::iterator it = buckets[b].begin(); it != buckets[b].end(); it++) {
+                    bigger[positive(it->first) % bigger.size()].push_back(*it);
+                }
+            }
+            buckets.swap(bigger);
+        }
+        for (int s = NUM_LOCKS - 1; s >= 0; s--) locks[s].unlock();
+    }
+
+public:
+    GrowingMap() : buckets(NUM_LOCKS), locks(NUM_LOCKS) {
+        count = 0;
+    }
+
+    void put(int key, int value) {
+        bool needResize = false;
+        {
+            lock_guard<mutex> lock(locks[stripeFor(key)]);
+            list<pair<int, int>>& bucket = buckets[positive(key) % buckets.size()];
+            bool found = false;
+            for (list<pair<int, int>>::iterator it = bucket.begin(); it != bucket.end(); it++) {
+                if (it->first == key) {
+                    it->second = value;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                bucket.push_back(make_pair(key, value));
+                count++;
+                needResize = count > 2 * (int)buckets.size();
+            }
+        }                                                  // release my stripe BEFORE resizing:
+        if (needResize) resize();                          // resize needs every lock, including mine
+    }
+
+    bool get(int key, int& value) {
+        lock_guard<mutex> lock(locks[stripeFor(key)]);
+        list<pair<int, int>>& bucket = buckets[positive(key) % buckets.size()];
+        for (list<pair<int, int>>::iterator it = bucket.begin(); it != bucket.end(); it++) {
+            if (it->first == key) {
+                value = it->second;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool remove(int key) {                                 // follow-up 3
+        lock_guard<mutex> lock(locks[stripeFor(key)]);
+        list<pair<int, int>>& bucket = buckets[positive(key) % buckets.size()];
+        for (list<pair<int, int>>::iterator it = bucket.begin(); it != bucket.end(); it++) {
+            if (it->first == key) {
+                bucket.erase(it);
+                count--;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int size() { return count; }
+
+    int bucketCount() {
+        lock_guard<mutex> lock(locks[0]);                  // any one lock keeps the size stable
+        return buckets.size();
+    }
+};
+
+GrowingMap* gm;
+
+void writer(int id) {
+    for (int i = 0; i < 4000; i++) {
+        int key = id * 4000 + i;
+        gm->put(key, key * 3);
+        int value;
+        assert(gm->get(key, value) && value == key * 3);
+        if (i % 4 == 0) assert(gm->remove(key));          // remove a quarter of them again
+    }
+}
+
+void run() {
+    gm = new GrowingMap();
+    vector<thread> threads;
+    for (int i = 0; i < 6; i++) threads.push_back(thread(writer, i));
+    for (int i = 0; i < 6; i++) threads[i].join();
+    assert(gm->size() == 6 * 3000);
+    for (int id = 0; id < 6; id++) {
+        for (int i = 0; i < 4000; i++) {
+            int key = id * 4000 + i, value;
+            bool present = gm->get(key, value);
+            assert(present == (i % 4 != 0));
+        }
+    }
+    cout << "Solution 2 OK: grew from 16 to " << gm->bucketCount() << " buckets with 16 striped locks, "
+         << gm->size() << " keys correct\n";
+    delete gm;
+}
+
+}  // namespace followups
+
+// =====================================================================================
+// SOLUTION 3 — advanced. Same ideas with more idiomatic C++ (RAII helpers, lambdas,
+// templates, std::optional) plus extra variants and follow-ups. Read after Solution 2.
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
@@ -166,7 +324,7 @@ void run() {
     for (auto& t : ts) t.join();
     assert(m.size() == 40000);
     for (int k = 0; k < 40000; k += 997) assert(*m.get(k) == k * 2);
-    std::cout << "Solution 2 OK: 40000 keys across resizes, all present\n";
+    std::cout << "Solution 3 OK: 40000 keys across resizes, all present\n";
 }
 // Why the re-check: between reading nBuckets and locking the stripe, another thread may resize.
 // Resizing needs every stripe lock, so once we hold ours, nBuckets can't change under us.
