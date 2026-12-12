@@ -6,7 +6,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install gdb (for stack traces if a test hangs)
-        run: sudo apt-get install -y -q gdb > /dev/null
+        run: sudo apt-get update -q && sudo apt-get install -y -q gdb > /dev/null || echo "gdb not installed; hangs will show no stack trace"
       - name: Build with ThreadSanitizer
         run: cmake -B build -DTSAN=ON && cmake --build build -j
       - name: Run solutions (concepts and problems; debugging drills are intentionally buggy)
