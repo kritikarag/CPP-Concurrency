@@ -2,7 +2,7 @@
 // Two threads print 1..20 in order: one prints the odd numbers, the other the even ones.
 // Symptoms: it hangs after printing "1 2"; once that's fixed it prints all 20 numbers and
 // then hangs at the end; and (rarely, but it's a real bug) a number could come out of order.
-// Based on: problems/level1/03_odd_even.cpp
+// Based on: problems/level1_ordering/03_odd_even.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

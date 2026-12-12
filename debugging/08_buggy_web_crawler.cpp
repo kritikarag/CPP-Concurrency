@@ -2,7 +2,7 @@
 // 4 threads crawl a small fake website of 30 pages, starting from page 0. Each page must be
 // crawled exactly once.
 // Symptoms: some pages are crawled twice, and some runs stop early with pages never crawled.
-// Based on: problems/level3/18_multithreaded_web_crawler.cpp
+// Based on: problems/level3_system_coding/26_multithreaded_web_crawler.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

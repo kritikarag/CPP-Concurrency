@@ -3,7 +3,7 @@
 // Symptoms: the program crashes (double free, corrupted memory); as you fix things, pushed
 // values go missing so the poppers never finish, popped values can be garbage, and size()
 // can print nonsense.
-// Based on: problems/level2/07_thread_safe_stack.cpp
+// Based on: problems/level2_synchronization/07_thread_safe_stack.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

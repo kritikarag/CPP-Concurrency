@@ -2,7 +2,7 @@
 // 8 threads move money between 10 accounts at random. The total (10,000) must never change.
 // Symptoms: the program freezes, usually within a second; once that's fixed, the program
 // can still freeze now and then, and the auditor sometimes prints AUDIT FAILED.
-// Based on: problems/level2/33_deadlock_detection.cpp
+// Based on: problems/level2_synchronization/18_deadlock_detection.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

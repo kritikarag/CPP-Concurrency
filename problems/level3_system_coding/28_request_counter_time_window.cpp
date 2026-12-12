@@ -424,4 +424,4 @@ void run() {
 //  - Even less locking: make each slice counter a std::atomic<int>. The tricky part is resetting a
 //    stale slot without losing increments — compare_exchange on the slice id first.
 //  - Clock choice: use steady_clock in production (never jumps); inject it for tests, as here.
-//  - Relation to problem 16: a rate limiter is this counter plus "reject when count >= limit".
+//  - Relation to problem 27: a rate limiter is this counter plus "reject when count >= limit".

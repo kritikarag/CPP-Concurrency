@@ -363,7 +363,7 @@ public:
     }
 };
 
-// Fair version: tickets (as in the party bathroom, problem 11), so waiters get the lock in
+// Fair version: tickets (as in the party bathroom, problem 10), so waiters get the lock in
 // arrival order instead of whoever the OS happens to wake first.
 class FairReentrantLock {
     std::mutex m; std::condition_variable cv;

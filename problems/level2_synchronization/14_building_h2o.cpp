@@ -124,7 +124,7 @@ namespace followups {
 // What we propose: a barrier per molecule. Each atom takes a slot and remembers the molecule
 //   number; the atom that completes the molecule bumps the number and wakes everyone. The
 //   others wait until the number changes (the same "generation" trick as the cyclic barrier,
-//   problem 14). Only then does each atom call release().
+//   problem 16). Only then does each atom call release().
 //
 // FOLLOW-UP 3: "Isn't there a starvation risk if H atoms flood in?"
 // What we propose: no atom of a kind with a full slot can enter, so extra H atoms simply wait

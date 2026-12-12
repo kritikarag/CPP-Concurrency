@@ -3,7 +3,7 @@
 // The writer keeps x and y equal (it adds 1 to both); readers check that they ARE equal.
 // Symptoms: the program hangs; fix that and readers can still see x != y now and then,
 // and readers wait more than they need to.
-// Based on: problems/level2/09_reader_writer_lock.cpp
+// Based on: problems/level2_synchronization/09_reader_writer_lock.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

@@ -13,7 +13,7 @@
 //    Simple and correct, but only ONE car crosses at a time, even on the same road.
 //  - The realistic version (Solution 2) lets every car on the green road cross together, and
 //    switches the light only once the intersection is empty: it's a reader–writer lock where
-//    both sides are "readers" of their own road (compare problems 9 and 11).
+//    both sides are "readers" of their own road (compare problems 9 and 10).
 //  - Then starvation: if road A has endless traffic, road B never gets green. The fix is the
 //    same "bounded bypass" as the party bathroom: after K cars from one road while the other
 //    road is waiting, stop letting new cars in and switch.
@@ -254,7 +254,7 @@ void run() {
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - entry/exit protocol: lock to check-and-register, cross WITHOUT the lock, lock to leave
-//    (the same shape as problem 15) — BASICS §19 rule 4
+//    (the same shape as problem 13) — BASICS §19 rule 4
 //  - arrays indexed by road: waiting[road], so the code has no if/else per road
 
 namespace advanced {

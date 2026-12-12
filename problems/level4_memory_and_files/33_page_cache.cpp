@@ -39,7 +39,7 @@ namespace advanced { void run(); }
 
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - map<int, string> for the pages in memory — BASICS §10
-//  - a vector<int> of page ids as the LRU order, like the simple LRU cache (problem 13)
+//  - a vector<int> of page ids as the LRU order, like the simple LRU cache (problem 20)
 
 // The simplest page cache: one mutex, held for the whole read, INCLUDING the slow disk read.
 // It's correct and short. The cost: while one thread waits for the disk, every other thread
@@ -149,7 +149,7 @@ int main() {
 namespace followups {
 
 // NEW IN THIS FILE (explained in BASICS.md):
-//  - an LRU list + map of list positions, same idea as the LRU cache (problem 13) — BASICS §10
+//  - an LRU list + map of list positions, same idea as the LRU cache (problem 20) — BASICS §10
 //  - unlock -> slow work -> lock again, with a "loading" placeholder so the work isn't duplicated — BASICS §4
 //  - `while (true) { ... continue; }`: after waking up, start the checks again from the top,
 //    because anything may have changed while we slept
@@ -413,7 +413,7 @@ void run() {
 // Interview follow-ups to raise yourself:
 //  - Eviction policy: LRU here. CLOCK (second-chance) approximates LRU with one bit per frame and no
 //    list reordering on every hit, which is what real OS kernels use.
-//  - Contention: one mutex for the whole cache. Shard by pageId (problem 21) to scale.
+//  - Contention: one mutex for the whole cache. Shard by pageId (problem 29) to scale.
 //  - Pinning: Solution 3 copies the data out. A real buffer pool hands out a pointer and keeps a pin
 //    count; pinned pages can't be evicted until unpinned (RAII handle that unpins in its destructor).
 //  - Prefetching: on a miss for page p, also start loading p+1 (sequential access is common).

@@ -13,7 +13,7 @@
 //  - In this lock manager a thread waits for at most ONE lock at a time, so each thread has at
 //    most one outgoing arrow. Finding a cycle is then just "follow the arrows from the lock's
 //    owner; if you come back to me, it's a cycle" — no general graph search needed.
-//  - Detection vs prevention: lock ordering (concepts/06, problem 10) PREVENTS deadlock by
+//  - Detection vs prevention: lock ordering (concepts/06, problem 17) PREVENTS deadlock by
 //    making cycles impossible. Detection lets cycles start, spots them, and breaks them by
 //    choosing a victim. Databases do detection; most application code does prevention.
 //  - Solution 3 detects POTENTIAL deadlocks that didn't happen this run: it records the order

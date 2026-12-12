@@ -2,7 +2,7 @@
 // Several teams share one playground. Only ONE team may be on it at a time, at most 10 players at
 // once, and no team may starve (wait forever while other teams keep playing).
 //
-// This is the party-bathroom problem (problem 11) generalised from 2 parties and capacity 3 to any
+// This is the party-bathroom problem (problem 10) generalised from 2 parties and capacity 3 to any
 // number of teams and capacity 10, and the starvation requirement is now explicit.
 //
 // KEY LEARNING POINTS
@@ -40,7 +40,9 @@ using namespace std;
 // =====================================================================================
 
 // NEW IN THIS FILE (explained in BASICS.md):
-//  - the ticket system from problem 11 (nextTicket / nowServing), unchanged — BASICS §5
+//  - the ticket system from problem 10 (nextTicket / nowServing), unchanged — BASICS §5
+//  - the time spent playing is passed in as a function (function<void()>), and bind(f, x)
+//    makes "call f(x) later" — BASICS §7
 //  - a "starvation test": one team floods the playground while another team waits; if the code
 //    could starve, the test would hang instead of finishing
 
@@ -57,22 +59,25 @@ class Playground {
     int teamInside = -1;           // only meaningful when inside > 0
 
 public:
-    void enter(int team) {
-        unique_lock<mutex> lock(m);
-        int myTicket = nextTicket++;
-        // Enter when: it's my turn in line, there's room, and the playground is empty or has my team.
-        while (myTicket != nowServing || inside == CAPACITY || (inside > 0 && teamInside != team))
-            cv.wait(lock);
-        inside++;
-        teamInside = team;
-        nowServing++;              // the next player in line may also be my teammate
-        cv.notify_all();
-    }
-
-    void leave() {
-        lock_guard<mutex> lock(m);
-        inside--;
-        cv.notify_all();
+    // One player's whole visit: wait for their turn, play, leave.
+    void play(int team, function<void()> game) {
+        {
+            unique_lock<mutex> lock(m);
+            int myTicket = nextTicket++;
+            // Enter when: it's my turn in line, there's room, and the playground is empty or has my team.
+            while (myTicket != nowServing || inside == CAPACITY || (inside > 0 && teamInside != team))
+                cv.wait(lock);
+            inside++;
+            teamInside = team;
+            nowServing++;          // the next player in line may also be my teammate
+            cv.notify_all();
+        }
+        game();                    // playing, without the mutex: up to 10 teammates at once
+        {
+            lock_guard<mutex> lock(m);
+            inside--;
+            cv.notify_all();
+        }
     }
 };
 
@@ -80,7 +85,7 @@ public:
 // Checks run while players are inside: never two teams, never more than 10 players.
 atomic<int> playersOnTeam[3];
 
-void play(int team) {
+void game(int team) {                       // what a player does on the field (with the test's checks)
     int now = ++playersOnTeam[team];
     assert(now <= 10);
     for (int other = 0; other < 3; other++) if (other != team) assert(playersOnTeam[other] == 0);
@@ -92,10 +97,10 @@ Playground* field;
 atomic<bool> team1Finished(false);
 
 void floodingPlayer() {                    // team 0 keeps coming back until team 1 is done
-    while (!team1Finished) { field->enter(0); play(0); field->leave(); }
+    while (!team1Finished) field->play(0, bind(game, 0));
 }
 void visitingPlayer(int team) {
-    for (int i = 0; i < 20; i++) { field->enter(team); play(team); field->leave(); }
+    for (int i = 0; i < 20; i++) field->play(team, bind(game, team));
 }
 
 int main() {
@@ -138,7 +143,7 @@ namespace followups {
 //   one turn per team ahead of it.
 //
 // FOLLOW-UP 3: "Let a player give up after waiting too long."
-// What we propose: enterFor(team, ms). Without tickets this is simple: on timeout, decrease
+// What we propose: tryPlayFor(team, game, ms). Without tickets this is simple: on timeout, decrease
 //   your team's waiting count (and drop the team from the queue if nobody of it waits), then
 //   notify, since that may let the next team in.
 // ---------------------------------------------------------------------------------------
@@ -213,33 +218,45 @@ public:
         admittedThisTurn = 0;
     }
 
-    void enter(int team) {
-        unique_lock<mutex> lock(m);
-        startWaiting(team);
-        while (!canEnter(team)) cv.wait(lock);
-        admit(team);
-    }
-
-    bool enterFor(int team, int timeoutMs) {    // follow-up 3
-        unique_lock<mutex> lock(m);
-        startWaiting(team);
-        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
-        while (!canEnter(team)) {
-            if (cv.wait_until(lock, deadline) == cv_status::timeout && !canEnter(team)) {
-                waiting[team]--;
-                if (waiting[team] == 0) removeFromQueue(team);
-                cv.notify_all();
-                return false;
-            }
+    // One player's whole visit: wait for the team's turn, play, leave.
+    void play(int team, function<void()> game) {
+        {
+            unique_lock<mutex> lock(m);
+            startWaiting(team);
+            while (!canEnter(team)) cv.wait(lock);
+            admit(team);
         }
-        admit(team);
-        return true;
+        game();                                 // playing, without the mutex
+        {
+            lock_guard<mutex> lock(m);
+            inside--;
+            cv.notify_all();
+        }
     }
 
-    void leave() {
-        lock_guard<mutex> lock(m);
-        inside--;
-        cv.notify_all();
+    // Follow-up 3: the same visit, but give up if the turn doesn't come within timeoutMs.
+    bool tryPlayFor(int team, function<void()> game, int timeoutMs) {
+        {
+            unique_lock<mutex> lock(m);
+            startWaiting(team);
+            Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+            while (!canEnter(team)) {
+                if (cv.wait_until(lock, deadline) == cv_status::timeout && !canEnter(team)) {
+                    waiting[team]--;
+                    if (waiting[team] == 0) removeFromQueue(team);
+                    cv.notify_all();
+                    return false;
+                }
+            }
+            admit(team);
+        }
+        game();
+        {
+            lock_guard<mutex> lock(m);
+            inside--;
+            cv.notify_all();
+        }
+        return true;
     }
 };
 
@@ -247,7 +264,7 @@ TurnPlayground* pg;
 mutex checkMutex;
 vector<int> onField(4, 0);
 
-void play(int team) {
+void onTheField(int team) {         // what a player does while playing (with the test's checks)
     {
         lock_guard<mutex> lock(checkMutex);
         onField[team]++;
@@ -265,19 +282,15 @@ void play(int team) {
 
 atomic<bool> visitorsDone(false);
 void flooder() {                                // team 0 keeps playing until the others are done
-    while (!visitorsDone) {
-        pg->enter(0);
-        play(0);
-        pg->leave();
-    }
+    while (!visitorsDone) pg->play(0, bind(onTheField, 0));
 }
 void visitor(int team) {
-    for (int i = 0; i < 15; i++) {
-        pg->enter(team);
-        play(team);
-        pg->leave();
-    }
+    for (int i = 0; i < 15; i++) pg->play(team, bind(onTheField, team));
 }
+
+void longGame() { this_thread::sleep_for(chrono::milliseconds(100)); }
+void quickGame() {}
+void team1StaysLong() { pg->play(1, longGame); }
 
 void run() {
     pg = new TurnPlayground(10, 6, 4);
@@ -290,12 +303,12 @@ void run() {
     visitorsDone = true;
     for (int i = 0; i < (int)flood.size(); i++) flood[i].join();
 
-    pg->enter(1);                               // team 1 is inside...
-    bool gotIn = pg->enterFor(2, 30);           // ...so team 2 gives up after 30 ms
+    thread t1(team1StaysLong);                  // team 1 is inside for 100 ms...
+    this_thread::sleep_for(chrono::milliseconds(20));
+    bool gotIn = pg->tryPlayFor(2, quickGame, 30);   // ...so team 2 gives up after 30 ms
     assert(!gotIn);
-    pg->leave();
-    pg->enter(2);                               // and team 2 can still get a turn afterwards
-    pg->leave();
+    t1.join();
+    pg->play(2, quickGame);                     // and team 2 can still get a turn afterwards
     delete pg;
     cout << "Solution 2 OK: 4 teams, turns in queue order, teammates share, timeouts leave cleanly\n";
 }
@@ -367,10 +380,10 @@ void run() {
     std::atomic<bool> done{false};
     for (auto& c : playersOnTeam) c = 0;
     std::vector<std::thread> flood, visitors;
-    for (int i = 0; i < 12; ++i) flood.emplace_back([&] { while (!done) { p.enter(0); play(0); p.leave(); } });
+    for (int i = 0; i < 12; ++i) flood.emplace_back([&] { while (!done) { p.enter(0); game(0); p.leave(); } });
     for (int t = 1; t <= 2; ++t)
         for (int i = 0; i < 3; ++i)
-            visitors.emplace_back([&, t] { for (int k = 0; k < 20; ++k) { p.enter(t); play(t); p.leave(); } });
+            visitors.emplace_back([&, t] { for (int k = 0; k < 20; ++k) { p.enter(t); game(t); p.leave(); } });
     for (auto& v : visitors) v.join();
     done = true;
     for (auto& f : flood) f.join();

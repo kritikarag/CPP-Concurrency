@@ -11,7 +11,7 @@ if(TSAN)
 endif()
 
 # Every .cpp in these folders becomes its own executable, named folder_file.
-foreach(dir concepts problems/level1 problems/level2 problems/level3 debugging)
+foreach(dir concepts problems/level1_ordering problems/level2_synchronization problems/level3_system_coding problems/level4_memory_and_files debugging)
   file(GLOB SOURCES "${CMAKE_SOURCE_DIR}/${dir}/*.cpp")
   string(REPLACE "/" "_" prefix ${dir})
   foreach(src ${SOURCES})

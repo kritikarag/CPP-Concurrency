@@ -118,7 +118,7 @@ namespace followups {
 // Why they ask: no deadlock does not mean everyone eats. std::mutex isn't fair — an unlucky
 //   philosopher could keep losing the race for a fork.
 // What we propose: in practice it's rare; to guarantee it, make the seats or forks first-come
-//   first-served (tickets, as in problem 11). The test below at least checks that everyone eats.
+//   first-served (tickets, as in problem 10). The test below at least checks that everyone eats.
 //
 // FOLLOW-UP 4: "N philosophers instead of 5?"
 // What we propose: nothing special — use n everywhere instead of 5 (the classes take n).

@@ -252,7 +252,7 @@ namespace followups {
 // What we propose (explain): not with this interface — read() and write() use a hidden current
 //   position, so two writers would interleave bytes. You'd need positional I/O
 //   (pread/pwrite with an offset); then N threads can copy different chunks at once. That's
-//   problem 20.
+//   problem 36.
 // ---------------------------------------------------------------------------------------
 class FlakyFile : public File {    // fails every `failEvery`-th call, temporarily
     SlowFile inner;
@@ -486,7 +486,7 @@ void run() {
 //  - Floppy-to-SSD specifically: the floppy is the bottleneck, so the goal is to keep it reading
 //    continuously; 2-3 buffers are enough because the SSD drains them far faster than they fill.
 //  - Several writer threads only help if the destination supports positional writes (pwrite at an
-//    offset), as in problem 20. With a plain sequential write(), one writer is the only correct choice.
+//    offset), as in problem 36. With a plain sequential write(), one writer is the only correct choice.
 //  - Durability: call fsync at the end and write to dst.tmp then rename(), so a crash never leaves a
 //    half-copied file under the real name.
-//  - Partial failure: delete the partial destination, or keep a manifest to resume (problem 20).
+//  - Partial failure: delete the partial destination, or keep a manifest to resume (problem 36).

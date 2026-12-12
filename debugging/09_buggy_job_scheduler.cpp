@@ -3,7 +3,7 @@
 // the jobs it depends on have finished. Each job takes 20 ms.
 // Symptoms: it takes about 240 ms even though 4 workers should finish in about 100 ms; once
 // that's fixed, it hangs at the end; and (rarely) a job can run twice or never.
-// Based on: problems/level3/19_job_scheduler_dag.cpp
+// Based on: problems/level3_system_coding/25_job_scheduler_dag.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

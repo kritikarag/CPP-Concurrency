@@ -6,7 +6,7 @@
 // Symptoms: no task ever runs and the program never exits. As you fix things you'll find
 // tasks running in the wrong order and late, stop() taking 10 seconds, and a long task
 // blocking schedule() in every other thread.
-// Based on: problems/level3/17_delayed_task_scheduler.cpp
+// Based on: problems/level3_system_coding/24_delayed_task_scheduler.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

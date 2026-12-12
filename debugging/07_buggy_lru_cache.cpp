@@ -4,7 +4,7 @@
 // Symptoms: the program crashes during the single-threaded check at the start of main; once
 // that's fixed the check reports the wrong key evicted; and the multi-threaded part crashes.
 // Hint: not every bug here is a concurrency bug.
-// Based on: problems/level2/13_thread_safe_lru_cache.cpp
+// Based on: problems/level2_synchronization/20_thread_safe_lru_cache.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

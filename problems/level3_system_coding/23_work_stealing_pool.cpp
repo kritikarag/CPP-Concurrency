@@ -18,7 +18,7 @@
 //    one shared count of queued tasks, changed under one "sleep" mutex, and idle workers wait
 //    on a CV for it to become non-zero. Every push bumps it and notifies.
 //  - "Finished" is not "all deques empty": a running task may still create more work. Track
-//    `pending` = submitted but not finished (the in-flight count from the web crawler, problem 18).
+//    `pending` = submitted but not finished (the in-flight count from the web crawler, problem 26).
 //  - Real pools (Java's ForkJoinPool, TBB, Go's scheduler) use a LOCK-FREE deque (Chase–Lev).
 //    Here each deque has a small mutex: same design, much easier to get right in an interview.
 #include <iostream>

@@ -30,6 +30,7 @@ using namespace std;
 // NEW IN THIS FILE (explained in BASICS.md):
 //  - a ticket system (nextTicket / nowServing) for strict first-come-first-served order
 //  - char 'D' / 'R' to store the party
+//  - the person's time inside is passed in as a function (function<void()>) — BASICS §7
 
 namespace followups { void run(); }
 namespace advanced { void run(); }
@@ -51,45 +52,46 @@ public:
         partyInside = ' ';
     }
 
-    void enter(char party) {
-        unique_lock<mutex> lock(m);
-        int myTicket = nextTicket;
-        nextTicket++;
-        // I can go in when: it's my turn, there's room, and the bathroom is empty or has my party.
-        while (myTicket != nowServing || inside == 3 || (inside > 0 && partyInside != party))
-            cv.wait(lock);
-        inside++;
-        partyInside = party;
-        nowServing++;               // call the next ticket (maybe same party, can also enter)
-        cv.notify_all();
-    }
-
-    void leave() {
-        unique_lock<mutex> lock(m);
-        inside--;
-        cv.notify_all();            // a slot opened, or the room emptied for the other party
+    // One person's whole visit: wait for their turn, use the bathroom, leave.
+    void useBathroom(char party, function<void()> use) {
+        {
+            unique_lock<mutex> lock(m);
+            int myTicket = nextTicket;
+            nextTicket++;
+            // I can go in when: it's my turn, there's room, and the bathroom is empty or has my party.
+            while (myTicket != nowServing || inside == 3 || (inside > 0 && partyInside != party))
+                cv.wait(lock);
+            inside++;
+            partyInside = party;
+            nowServing++;           // call the next ticket (maybe same party, can also enter)
+            cv.notify_all();
+        }
+        use();                      // inside the bathroom, without the mutex: up to 3 at once
+        {
+            lock_guard<mutex> lock(m);
+            inside--;
+            cv.notify_all();        // a slot opened, or the room emptied for the other party
+        }
     }
 };
 
 // ---------- test ----------
 Bathroom bathroom;
 atomic<int> democratsInside(0), republicansInside(0);
-void democrat() {
-    bathroom.enter('D');
+void democratUses() {                       // what a Democrat does inside (with the test's checks)
     democratsInside++;
     assert(republicansInside == 0 && democratsInside <= 3);
     this_thread::sleep_for(chrono::milliseconds(1));
     democratsInside--;
-    bathroom.leave();
 }
-void republican() {
-    bathroom.enter('R');
+void republicanUses() {
     republicansInside++;
     assert(democratsInside == 0 && republicansInside <= 3);
     this_thread::sleep_for(chrono::milliseconds(2));
     republicansInside--;
-    bathroom.leave();
 }
+void democrat()   { bathroom.useBathroom('D', democratUses); }
+void republican() { bathroom.useBathroom('R', republicanUses); }
 
 int main() {
     vector<thread> people;
@@ -123,8 +125,8 @@ namespace followups {
 // FOLLOW-UP 2: "What if someone gets tired of waiting and leaves the queue?"
 // Why they ask: with tickets this is hard — a ticket that's never used blocks everyone behind
 //   it (you'd have to skip it). Without tickets it's easy.
-// What we propose: enterFor(party, timeoutMs). On timeout, remove yourself from the waiting
-//   count and notify, because your leaving may unblock the other party.
+// What we propose: tryUseFor(party, use, timeoutMs). On timeout, remove yourself from the
+//   waiting count and notify, because your leaving may unblock the other party.
 //
 // FOLLOW-UP 3: "Capacity other than 3, more than two parties?"
 // What we propose: capacity is a constructor argument; parties are just chars, counted in a map.
@@ -152,7 +154,7 @@ class TurnBathroom {
         return true;
     }
     // With 3+ parties, which waiting party gets the next turn is decided by whoever wakes first.
-    // To guarantee an order between parties too, keep a queue of parties (problem 29 does this).
+    // To guarantee an order between parties too, keep a queue of parties (problem 11 does this).
 
     void admit(char party) {        // call with the lock held, after canEnter returned true
         if (turnParty != party) {   // a new turn starts
@@ -177,35 +179,52 @@ public:
         totalWaiting = 0;
     }
 
-    void enter(char party) {
-        unique_lock<mutex> lock(m);
-        waiting[party]++;
-        totalWaiting++;
-        while (!canEnter(party)) cv.wait(lock);
-        admit(party);
-    }
-
-    bool enterFor(char party, int timeoutMs) {          // follow-up 2
-        unique_lock<mutex> lock(m);
-        waiting[party]++;
-        totalWaiting++;
-        Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
-        while (!canEnter(party)) {
-            if (cv.wait_until(lock, deadline) == cv_status::timeout && !canEnter(party)) {
-                waiting[party]--;                        // leave the queue...
-                totalWaiting--;
-                cv.notify_all();                         // ...which may let the other party in
-                return false;
-            }
-        }
-        admit(party);
-        return true;
-    }
-
-    void leave() {
-        lock_guard<mutex> lock(m);
+private:
+    void leave() {                  // call with the lock held
         inside--;
         cv.notify_all();
+    }
+
+public:
+    // One person's whole visit: wait for a turn, use the bathroom, leave.
+    void useBathroom(char party, function<void()> use) {
+        {
+            unique_lock<mutex> lock(m);
+            waiting[party]++;
+            totalWaiting++;
+            while (!canEnter(party)) cv.wait(lock);
+            admit(party);
+        }
+        use();                      // inside, without the mutex
+        {
+            lock_guard<mutex> lock(m);
+            leave();
+        }
+    }
+
+    // Follow-up 2: the same visit, but give up if the turn doesn't come within timeoutMs.
+    bool tryUseFor(char party, function<void()> use, int timeoutMs) {
+        {
+            unique_lock<mutex> lock(m);
+            waiting[party]++;
+            totalWaiting++;
+            Clock::time_point deadline = Clock::now() + chrono::milliseconds(timeoutMs);
+            while (!canEnter(party)) {
+                if (cv.wait_until(lock, deadline) == cv_status::timeout && !canEnter(party)) {
+                    waiting[party]--;                    // leave the queue...
+                    totalWaiting--;
+                    cv.notify_all();                     // ...which may let the other party in
+                    return false;
+                }
+            }
+            admit(party);
+        }
+        use();
+        {
+            lock_guard<mutex> lock(m);
+            leave();
+        }
+        return true;
     }
 };
 
@@ -213,7 +232,7 @@ TurnBathroom* bathroom2;
 mutex checkMutex;
 map<char, int> insideNow;           // the test's own count of who is inside
 
-void use(char party) {
+void visit(char party) {            // what a person does inside (with the test's checks)
     {
         lock_guard<mutex> lock(checkMutex);
         insideNow[party]++;
@@ -230,15 +249,15 @@ void use(char party) {
 }
 
 void person(char party) {
-    for (int i = 0; i < 30; i++) {
-        bathroom2->enter(party);
-        use(party);
-        bathroom2->leave();
-    }
+    for (int i = 0; i < 30; i++) bathroom2->useBathroom(party, bind(visit, party));
 }
 
+void longVisit() { this_thread::sleep_for(chrono::milliseconds(100)); }
+void quickVisit() {}
+void slowDemocrat() { bathroom2->useBathroom('D', longVisit); }
+
 bool gaveUp = false;
-void impatientPerson() { gaveUp = !bathroom2->enterFor('R', 30); }
+void impatientPerson() { gaveUp = !bathroom2->tryUseFor('R', quickVisit, 30); }
 
 void run() {
     bathroom2 = new TurnBathroom(3, 4);
@@ -248,13 +267,13 @@ void run() {
     for (int i = 0; i < 2; i++) people.push_back(thread(person, 'G'));   // a third party
     for (int i = 0; i < (int)people.size(); i++) people[i].join();
 
-    bathroom2->enter('D');                          // a Democrat stays inside...
+    thread d(slowDemocrat);                         // a Democrat stays inside for 100 ms...
+    this_thread::sleep_for(chrono::milliseconds(20));
     thread r(impatientPerson);                      // ...so a Republican gives up after 30 ms
     r.join();
     assert(gaveUp);
-    bathroom2->leave();
-    bathroom2->enter('R');                          // and the queue isn't stuck afterwards
-    bathroom2->leave();
+    d.join();
+    bathroom2->useBathroom('R', quickVisit);        // and the queue isn't stuck afterwards
     delete bathroom2;
     cout << "Solution 2 OK: three parties take turns, same-party sharing, timeouts leave cleanly\n";
 }

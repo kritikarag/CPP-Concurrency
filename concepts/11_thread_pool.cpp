@@ -7,7 +7,7 @@
 //    only one worker work at a time.
 //  - Shutdown: set `stopping` under the lock, notify_all, join. Workers only exit once the queue is
 //    empty, so no submitted task is lost.
-//  - Interview follow-ups (exceptions, timeouts, reclaiming threads): problems/level3/22_thread_pool_executor.cpp
+//  - Interview follow-ups (exceptions, timeouts, reclaiming threads): problems/level3_system_coding/21_thread_pool_executor.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

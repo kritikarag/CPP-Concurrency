@@ -9,7 +9,7 @@
 //    (spurious wakeups), or another thread can take the item between the notify and your wake-up.
 //  - Two CVs (notFull / notEmpty) so each notify wakes a thread that can actually make progress.
 //  - Shutdown: close() + notify_all, and pop() returns false once the queue is closed AND empty.
-//  - The full interview version: problems/level2/08_bounded_blocking_queue.cpp
+//  - The full interview version: problems/level2_synchronization/08_bounded_blocking_queue.cpp
 #include <iostream>
 #include <thread>
 #include <mutex>

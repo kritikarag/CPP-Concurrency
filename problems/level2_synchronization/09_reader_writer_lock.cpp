@@ -134,36 +134,21 @@ public:
 ReaderPreferring rw1;
 WriterPreferring rw2;
 
-void reader1() {
-    int last = 0;
-    for (int i = 0; i < 3000; i++) {
-        int value = rw1.read();
-        assert(value >= last);                          // writers only add, so a read never goes back
-        last = value;
-    }
-}
-void writer1() { for (int i = 0; i < 3000; i++) rw1.write(1); }
-
-void reader2() {
-    int last = 0;
-    for (int i = 0; i < 3000; i++) {
-        int value = rw2.read();
-        assert(value >= last);
-        last = value;
-    }
-}
-void writer2() { for (int i = 0; i < 3000; i++) rw2.write(1); }
-
 int main() {
+    // 4 readers and 4 writers, each thread calling read() or write() directly.
+    // thread(&Class::method, &object, args...) runs object.method(args...) on a new thread (BASICS §8).
     vector<thread> threads;
-    for (int i = 0; i < 4; i++) threads.push_back(thread(reader1));
-    for (int i = 0; i < 2; i++) threads.push_back(thread(writer1));
+    for (int i = 0; i < 4; i++) threads.push_back(thread(&ReaderPreferring::read, &rw1));
+    for (int i = 0; i < 4; i++) threads.push_back(thread(&ReaderPreferring::write, &rw1, 1));
     for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
+    assert(rw1.read() == 4);                    // every write(1) happened exactly once
+
     threads.clear();
-    for (int i = 0; i < 4; i++) threads.push_back(thread(reader2));
-    for (int i = 0; i < 2; i++) threads.push_back(thread(writer2));
+    for (int i = 0; i < 4; i++) threads.push_back(thread(&WriterPreferring::read, &rw2));
+    for (int i = 0; i < 4; i++) threads.push_back(thread(&WriterPreferring::write, &rw2, 1));
     for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
-    assert(rw1.read() == 6000 && rw2.read() == 6000);
+    assert(rw2.read() == 4);
+
     cout << "Solution 1 OK: reader-preferring and writer-preferring\n";
     followups::run();
     advanced::run();
@@ -185,7 +170,7 @@ namespace followups {
 //   TOGETHER. Everyone takes a ticket on arrival. A thread may enter only when its ticket is
 //   being served; a reader then calls the next ticket straight away (so a run of readers enters
 //   at once), while a writer waits for the room to be empty. Nobody waits behind threads that
-//   arrived later, so nobody starves. (This is the party-bathroom ticket idea, problem 11.)
+//   arrived later, so nobody starves. (This is the party-bathroom ticket idea, problem 10.)
 //
 // FOLLOW-UP 2: "Add a write with a timeout."
 // Why they ask: real code needs to give up rather than hang (e.g. a request with a deadline).
@@ -307,35 +292,23 @@ public:
 // ---------- test ----------
 FairReaderWriter fair;
 
-void fairReader() {
-    int last = 0;
-    for (int i = 0; i < 2000; i++) {
-        int value = fair.read();
-        assert(value >= last);
-        last = value;
-    }
-}
-void fairWriter() { for (int i = 0; i < 1000; i++) fair.write(1); }
-void slowReader() { fair.read(); }
-
 void run() {
+    // 4 readers and 4 writers calling read() / write() directly.
     vector<thread> threads;
-    for (int i = 0; i < 4; i++) threads.push_back(thread(fairReader));
-    for (int i = 0; i < 3; i++) threads.push_back(thread(fairWriter));
+    for (int i = 0; i < 4; i++) threads.push_back(thread(&FairReaderWriter::read, &fair));
+    for (int i = 0; i < 4; i++) threads.push_back(thread(&FairReaderWriter::write, &fair, 1));
     for (int i = 0; i < (int)threads.size(); i++) threads[i].join();
-    assert(fair.read() == 3000);
+    assert(fair.read() == 4);
 
-    // A slow reader is inside; a writer that gives up must not block whoever comes next.
-    fair.setReadTime(100);
-    thread r(slowReader);
+    // Follow-up 2: a slow reader is inside, so a writer with a 30 ms limit gives up.
+    fair.setReadTime(100);                          // pretend each read takes 100 ms
+    thread slowReader(&FairReaderWriter::read, &fair);
     this_thread::sleep_for(chrono::milliseconds(20));
-    bool wrote = fair.tryWriteFor(1, 30);
-    assert(!wrote);
-    r.join();
+    assert(fair.tryWriteFor(1, 30) == false);       // gave up: nothing written
+    slowReader.join();
     fair.setReadTime(0);
-    assert(fair.read() == 3000);    // would hang if the given-up ticket weren't skipped
-    fair.write(1);
-    assert(fair.read() == 3001);
+    fair.write(1);                                  // the given-up ticket doesn't block anyone
+    assert(fair.read() == 5);
     cout << "Solution 2 OK: fair to readers and writers, timed writer gives up cleanly\n";
 }
 

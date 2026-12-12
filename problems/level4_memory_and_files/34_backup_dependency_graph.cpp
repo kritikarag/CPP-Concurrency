@@ -17,7 +17,7 @@
 //  - Refuse dependencies that would form a cycle (walk up from the new parent; if you reach the child,
 //    it's a loop).
 //  - Expiry cascades: deleting an expired leaf can make its expired parent deletable too. Process a
-//    queue of "expired and no children" backups, like Kahn's topological sort (problem 19).
+//    queue of "expired and no children" backups, like Kahn's topological sort (problem 25).
 //  - Thread safety: Solution 1 uses one mutex. Lookups are far more common than changes, so
 //    Solution 2 lets lookups run in parallel with a reader-writer lock BUILT FROM A MUTEX AND
 //    CONDITION VARIABLE (interviews often disallow built-in read/write locks).
